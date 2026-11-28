@@ -32,7 +32,7 @@ function layout(steps) {
   return { nodes, edges };
 }
 
-export default function PlanPanel({ session, busy, onEdit, onRegenerate, onReject, onExplore }) {
+export default function PlanPanel({ modelText, session, busy, onEdit, onRegenerate, onReject, onExplore }) {
   const plan = session.plan;
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState("");
@@ -62,6 +62,7 @@ export default function PlanPanel({ session, busy, onEdit, onRegenerate, onRejec
   return (
     <section aria-label="الخطة">
       <h2>الخطة (الإصدار {plan.version}){plan.status === "rejected" ? " - مرفوضة" : ""}</h2>
+      {modelText && <p role="status">{modelText}</p>}
       <ol className="steps" aria-label="خطوات الخطة">
         {plan.steps.map((s) => (
           <li key={s.id}>

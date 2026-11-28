@@ -23,6 +23,7 @@ async function call(method, path, body) {
 export const api = {
   health: () => call("GET", "/api/health"),
   sessions: () => call("GET", "/api/sessions"),
+  chat: (message, history) => call("POST", "/api/chat", { message, history }),
   create: (request) => call("POST", "/api/sessions", { request }),
   get: (id) => call("GET", `/api/sessions/${id}`),
   editPlan: (id, steps, title) => call("PUT", `/api/sessions/${id}/plan`, { steps, title }),

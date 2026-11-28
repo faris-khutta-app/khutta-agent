@@ -82,6 +82,7 @@ def _guard(fn, *a, **kw):
 @app.get("/api/health")
 def health():
     return {"ok": True, "provider": settings.llm_provider, "model": settings.llm_model,
+            "endpoint": settings.openai_base_url.split("//")[-1].split("/")[0] if settings.llm_provider == "openai" else "",
             "password_required": bool(os.getenv("ACCESS_PASSWORD"))}
 
 

@@ -119,15 +119,25 @@ def generate_plan(sid: str, feedback: str | None = None) -> dict:
             msgs.append({"role": "assistant", "content": json.dumps({"title": old["title"], "steps": old["steps"]}, ensure_ascii=False)})
             msgs.append({"role": "user", "content": "عدّل الخطة حسب هذه الملاحظة: " + feedback})
         data = None
+        last_err = None
         for attempt in range(2):
             try:
                 data = llm.extract_json(llm.chat(msgs, json_mode=True)["content"])
                 normalize_steps(data.get("steps"))
                 break
-            except (llm.LLMError, PlanError, AttributeError) as e:
-                if attempt == 1:
-                    raise PlanError(f"فشل توليد خطة صالحة: {e}")
+            except llm.LLMError as e:  # network, rate limit, bad JSON: do not hammer the provider
+                last_err = e
+                data = None
+                break
+            except (PlanError, AttributeError) as e:
+                last_err = e
+                data = None
                 msgs.append({"role": "user", "content": f"الرد السابق غير صالح ({e}). أعد JSON صالحا فقط."})
+        if data is None:
+            # fall back to the built-in template plan so the user is never stuck
+            db.audit(sid, "llm_fallback", error=str(last_err))
+            data = mock_plan(session["request"])
+            data["title"] = "(خطة احتياطية: النموذج غير متاح) " + data["title"]
     steps = normalize_steps(data["steps"])
     plan = db.add_plan(sid, data.get("title") or session["request"][:60], steps)
     db.audit(sid, "plan_generated", plan_id=plan["id"], version=plan["version"], steps=len(steps))

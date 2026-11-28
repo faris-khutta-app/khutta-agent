@@ -1,0 +1,43 @@
+"""Front-door chat: the model reads each message first and decides chat vs task."""
+import re
+
+from . import llm
+
+ROUTER_SYSTEM = (
+    "أنت مساعد عربي ودود داخل تطبيق «خطة». اقرأ رسالة المستخدم وقرر:\n"
+    "- chat: سؤال أو حديث أو طلب شرح أو معلومة عامة. أجب أنت مباشرة بالعربية بإيجاز ووضوح.\n"
+    "- task: طلب يحتاج تخطيطا أو بحثا أو استكشافا أو تنفيذ عدة خطوات (مثل تخطيط رحلة، تجميع معلومات، "
+    "إعداد خطة عمل). في هذه الحالة اكتب جملة قصيرة تقول إنك ستحوله إلى وكيل التخطيط ليجهز خطة للموافقة.\n"
+    'أعد JSON فقط بهذا الشكل: {"intent":"chat" أو "task","reply":"النص"}'
+)
+
+TASK_WORDS = ("خطط", "خطة", "جهز", "رتب", "ابحث", "استكشف", "حلل", "اعمل", "أعد", "نظم", "احجز", "جدول", "سوّ", "سو ")
+
+
+def heuristic(message: str) -> str:
+    m = message.strip()
+    if any(w in m for w in TASK_WORDS) and not m.endswith(("?", "؟")):
+        return "task"
+    return "chat"
+
+
+def route(message: str, history: list[dict]) -> dict:
+    """Return {"intent","reply","fallback"}. Never raises; falls back to a keyword rule."""
+    msgs = [{"role": "system", "content": ROUTER_SYSTEM}]
+    for h in history[-8:]:
+        if h.get("role") in ("user", "assistant") and isinstance(h.get("content"), str):
+            msgs.append({"role": h["role"], "content": h["content"][:2000]})
+    msgs.append({"role": "user", "content": message})
+    try:
+        data = llm.extract_json(llm.chat(msgs, json_mode=True)["content"])
+        intent = data.get("intent")
+        reply = str(data.get("reply") or "").strip()
+        if intent not in ("chat", "task") or not reply:
+            raise llm.LLMError("رد غير صالح")
+        return {"intent": intent, "reply": reply, "fallback": False}
+    except Exception:
+        intent = heuristic(message)
+        reply = ("النموذج اللغوي غير متاح الآن. سأحولك إلى وكيل التخطيط بخطة احتياطية." if intent == "task"
+                 else "النموذج اللغوي غير متاح الآن أو في الوضع التجريبي، لذلك لا أستطيع الإجابة عن الأسئلة. "
+                      "إن أردت خطة اكتب طلبك مثل: خطط لي رحلة.")
+        return {"intent": intent, "reply": reply, "fallback": True}

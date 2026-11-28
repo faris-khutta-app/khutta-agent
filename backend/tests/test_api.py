@@ -1,0 +1,144 @@
+def make(client, text="مطاعم في الرياض"):
+    r = client.post("/api/sessions", json={"request": text})
+    assert r.status_code == 201, r.text
+    return r.json()
+
+
+def test_health_and_tools(client):
+    assert client.get("/api/health").json()["ok"] is True
+    tools = {t["name"]: t["mode"] for t in client.get("/api/tools").json()}
+    assert tools["web_search"] == "read" and tools["write_file"] == "execute"
+
+
+def test_plan_then_exploration_records_notes(client):
+    s = make(client)
+    assert s["plan"]["steps"][0]["tool"] == "web_search"
+    assert s["status"] == "awaiting_approval"
+    kinds = [n["kind"] for n in s["notes"]]
+    assert "search" in kinds and "page" in kinds and "place" in kinds
+    place = next(n for n in s["notes"] if n["kind"] == "place")
+    assert place["lat"] == 24.7
+    assert all(n["source"] for n in s["notes"])
+
+
+def test_nothing_executes_before_approval(client, tmp_path):
+    s = make(client)
+    assert not (tmp_path / "ws" / "report.md").exists()
+    ap = s["approval"]
+    assert ap["status"] == "pending" and ap["actions"][0]["tool"] == "write_file"
+    types = [a["type"] for a in s["audit"]]
+    assert "approval_requested" in types and "approval_granted" not in types
+
+
+def test_approve_executes(client, tmp_path):
+    s = make(client)
+    r = client.post(f"/api/approvals/{s['approval']['id']}/approve")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "done"
+    text = (tmp_path / "ws" / "report.md").read_text(encoding="utf-8")
+    assert "مطاعم في الرياض" in text
+    tools_called = [a["tool"] for a in body["audit"] if a["type"] == "tool_call"]
+    assert tools_called[-1] == "write_file"
+    # cannot approve twice
+    assert client.post(f"/api/approvals/{s['approval']['id']}/approve").status_code == 409
+
+
+def test_reject_then_regenerate(client, tmp_path):
+    s = make(client)
+    r = client.post(f"/api/approvals/{s['approval']['id']}/reject").json()
+    assert r["status"] == "rejected"
+    assert not (tmp_path / "ws" / "report.md").exists()
+    r = client.post(f"/api/sessions/{s['id']}/plan/regenerate", json={"feedback": "اختصر"}).json()
+    assert r["status"] == "plan_ready" and r["plan"]["version"] == 2
+
+
+def test_edit_plan_invalidates_approval_and_validates(client):
+    s = make(client)
+    steps = [{"title": "بحث", "tool": "web_search", "args": {"query": "x"}, "depends_on": []}]
+    r = client.put(f"/api/sessions/{s['id']}/plan", json={"steps": steps})
+    assert r.status_code == 200 and r.json()["status"] == "plan_ready"
+    old = client.get(f"/api/sessions/{s['id']}").json()["approvals"][0]
+    assert old["status"] == "superseded"
+    assert client.post(f"/api/approvals/{old['id']}/approve").status_code == 409
+    bad = [{"title": "x", "tool": "rm_rf", "args": {}, "depends_on": []}]
+    assert client.put(f"/api/sessions/{s['id']}/plan", json={"steps": bad}).status_code == 422
+    cyc = [{"title": "a", "tool": "web_search", "args": {"query": "a"}, "depends_on": [2]},
+           {"title": "b", "tool": "web_search", "args": {"query": "b"}, "depends_on": [1]}]
+    assert client.put(f"/api/sessions/{s['id']}/plan", json={"steps": cyc}).status_code == 422
+
+
+def test_plan_without_execute_steps_finishes(client):
+    s = make(client)
+    steps = [{"title": "بحث", "tool": "web_search", "args": {"query": "x"}, "depends_on": []}]
+    client.put(f"/api/sessions/{s['id']}/plan", json={"steps": steps})
+    r = client.post(f"/api/sessions/{s['id']}/explore").json()
+    assert r["status"] == "done" and r["approval"] is None
+
+
+def test_path_allowlist_blocks_escape(client, tmp_path):
+    s = make(client)
+    steps = [{"title": "كتابة", "tool": "write_file", "args": {"path": "../outside.txt", "content": "x"}, "depends_on": []}]
+    client.put(f"/api/sessions/{s['id']}/plan", json={"steps": steps})
+    client.post(f"/api/sessions/{s['id']}/explore")
+    s2 = client.get(f"/api/sessions/{s['id']}").json()
+    r = client.post(f"/api/approvals/{s2['approval']['id']}/approve").json()
+    assert r["plan"]["steps"][0]["status"] == "error"
+    assert not (tmp_path / "outside.txt").exists()
+    assert any(a["type"] == "tool_error" for a in r["audit"])
+
+
+def test_command_allowlist(client):
+    s = make(client)
+    steps = [{"title": "أمر", "tool": "run_command", "args": {"command": "rm -rf /"}, "depends_on": []},
+             {"title": "أمر مسموح", "tool": "run_command", "args": {"command": "echo hello"}, "depends_on": []}]
+    client.put(f"/api/sessions/{s['id']}/plan", json={"steps": steps})
+    client.post(f"/api/sessions/{s['id']}/explore")
+    ap = client.get(f"/api/sessions/{s['id']}").json()["approval"]
+    r = client.post(f"/api/approvals/{ap['id']}/approve").json()
+    st = r["plan"]["steps"]
+    assert st[0]["status"] == "error" and st[1]["status"] == "done"
+    assert "hello" in [n for n in r["notes"] if n["kind"] == "result"][-1]["output"]["stdout"]
+
+
+def test_pause_resume(client, monkeypatch):
+    from app import agent, db
+    s = make(client)
+    # simulate a paused-during-exploration session
+    db.update_session(s["id"], status="exploring", phase="explore")
+    r = client.post(f"/api/sessions/{s['id']}/pause").json()
+    assert r["status"] == "paused" and r["paused"] is True
+    r = client.post(f"/api/sessions/{s['id']}/resume")
+    assert r.status_code == 200
+    assert r.json()["paused"] is False
+    assert client.post(f"/api/sessions/{s['id']}/resume").status_code == 409
+
+
+def test_notes_crud_and_export(client):
+    s = make(client)
+    n = client.post(f"/api/sessions/{s['id']}/notes", json={"title": "ملاحظتي", "content": "نص"}).json()
+    client.patch(f"/api/notes/{n['id']}", json={"content": "نص معدل"})
+    md = client.get(f"/api/sessions/{s['id']}/notes/export").text
+    assert "ملاحظتي" in md and "نص معدل" in md
+    js = client.get(f"/api/sessions/{s['id']}/notes/export?format=json").json()
+    assert any(x["id"] == n["id"] for x in js)
+    assert client.delete(f"/api/notes/{n['id']}").status_code == 204
+
+
+def test_audit_log_ordered(client):
+    s = make(client)
+    audit = client.get(f"/api/sessions/{s['id']}/audit").json()
+    types = [a["type"] for a in audit]
+    assert types[0] == "session_created" and "plan_generated" in types and "tool_call" in types
+    assert [a["id"] for a in audit] == sorted(a["id"] for a in audit)
+
+
+def test_password_protection(client, monkeypatch):
+    monkeypatch.setenv("ACCESS_PASSWORD", "secret")
+    assert client.get("/api/sessions").status_code == 401
+    assert client.get("/api/sessions", headers={"X-Access-Password": "secret"}).status_code == 200
+    assert client.get("/api/health").status_code == 200
+
+
+def test_empty_request_rejected(client):
+    assert client.post("/api/sessions", json={"request": ""}).status_code == 422

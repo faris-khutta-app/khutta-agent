@@ -27,6 +27,8 @@ export default function App() {
   const [sessions, setSessions] = useState([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [log, setLog] = useState([]);
+  const inputRef = useRef(null);
   const timer = useRef(null);
   const [announce, setAnnounce] = useState("");
   const statusRef = useRef(null);
@@ -75,7 +77,18 @@ export default function App() {
     catch (e) { handle(e); } finally { setBusy(false); }
   };
 
-  const submit = act(async (e) => { e.preventDefault(); if (!text.trim()) return null; const s = await api.create(text); setText(""); return s; });
+  const submit = async (e) => {
+    e.preventDefault();
+    const msg = text.trim();
+    if (!msg || busy) return;
+    const history = log.map((m) => ({ role: m.role, content: m.text }));
+    setLog((l) => [...l, { role: "user", text: msg }]); setText(""); setBusy(true); setError("");
+    try {
+      const r = await api.chat(msg, history);
+      setLog((l) => [...l, { role: "assistant", text: r.reply, task: r.intent === "task", fallback: r.fallback }]);
+      if (r.session_id) { await refresh(r.session_id); loadList(); }
+    } catch (err) { handle(err); } finally { setBusy(false); setTimeout(() => inputRef.current?.focus(), 50); }
+  };
 
   if (!health && !error) {
     return <main><p role="status">جاري التحميل...</p></main>;
@@ -105,11 +118,24 @@ export default function App() {
         <h1>خطة: وكيل تخطيط واستكشاف بموافقتك</h1>
         {health && <p role="status" aria-live="polite" className="modelline"><strong>{modelLabel(health)}</strong></p>}
       </header>
-      <form onSubmit={submit} className="chat">
-        <label htmlFor="req">اكتب طلبك</label>
-        <textarea id="req" rows={3} value={text} onChange={(e) => setText(e.target.value)} />
-        <button type="submit" disabled={busy} aria-label="أرسل الطلب إلى الوكيل">أرسل</button>
-      </form>
+      <section aria-label="المحادثة" className="chatbox">
+        <div role="log" aria-live="polite" aria-relevant="additions" className="chatlog" tabIndex={0} aria-label="سجل المحادثة">
+          {log.length === 0 && <p>اسألني أي سؤال وأجيبك مباشرة، أو اطلب خطة أو بحثا وسأحوله إلى وكيل التخطيط ليجهز خطة بموافقتك.</p>}
+          {log.map((m, i) => (
+            <p key={i} className={"msg " + m.role}>
+              <strong>{m.role === "user" ? "أنت: " : "المساعد: "}</strong>{m.text}
+              {m.task && " (تم التحويل إلى وكيل التخطيط. الخطة في اللوحة أدناه.)"}
+            </p>
+          ))}
+          {busy && <p role="status">المساعد يفكر...</p>}
+        </div>
+        <form onSubmit={submit} className="chat">
+          <label htmlFor="req">اكتب رسالتك</label>
+          <textarea id="req" ref={inputRef} rows={3} value={text} onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit(e); }} />
+          <button type="submit" disabled={busy} aria-label="أرسل الرسالة">أرسل</button>
+        </form>
+      </section>
       {error && <p role="alert" className="err">{error}</p>}
       <div className="status">
         {session && <p ref={statusRef}>حالة الجلسة: {STATUS_AR[session.status] || session.status}{session.error ? ` — ${session.error}` : ""}</p>}

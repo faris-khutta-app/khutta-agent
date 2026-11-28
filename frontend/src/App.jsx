@@ -28,6 +28,9 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [log, setLog] = useState([]);
+  const [lastReply, setLastReply] = useState(null);
+  const [note, setNote] = useState("");
+  const replyRef = useRef(null);
   const inputRef = useRef(null);
   const timer = useRef(null);
   const [announce, setAnnounce] = useState("");
@@ -77,6 +80,19 @@ export default function App() {
     catch (e) { handle(e); } finally { setBusy(false); }
   };
 
+  const chatText = () => log.map((m) => (m.role === "user" ? "أنت: " : "المساعد: ") + m.text).join("\n\n");
+  const say = (t) => { setNote(t); setTimeout(() => setNote(""), 6000); };
+  const copyChat = async () => { try { await navigator.clipboard.writeText(chatText()); say("تم نسخ المحادثة."); } catch { say("تعذر النسخ."); } };
+  const exportChat = () => {
+    const url = URL.createObjectURL(new Blob([chatText()], { type: "text/plain;charset=utf-8" }));
+    const l = document.createElement("a"); l.href = url; l.download = "chat.txt"; document.body.appendChild(l); l.click(); l.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000); say("تم تصدير المحادثة كملف نصي.");
+  };
+  const shareChat = async () => {
+    if (navigator.share) { try { await navigator.share({ title: "محادثة من خطة", text: chatText() }); return; } catch (e) { if (e.name === "AbortError") return; } }
+    copyChat();
+  };
+
   const submit = async (e) => {
     e.preventDefault();
     const msg = text.trim();
@@ -85,9 +101,11 @@ export default function App() {
     setLog((l) => [...l, { role: "user", text: msg }]); setText(""); setBusy(true); setError("");
     try {
       const r = await api.chat(msg, history);
-      setLog((l) => [...l, { role: "assistant", text: r.reply, task: r.intent === "task", fallback: r.fallback }]);
+      setLog((l) => [...l, { role: "assistant", text: r.reply }]);
+      setLastReply({ text: r.reply, task: r.intent === "task", n: Date.now() });
+      setTimeout(() => replyRef.current?.focus(), 150);
       if (r.session_id) { await refresh(r.session_id); loadList(); }
-    } catch (err) { handle(err); } finally { setBusy(false); setTimeout(() => inputRef.current?.focus(), 50); }
+    } catch (err) { handle(err); } finally { setBusy(false); }
   };
 
   if (!health && !error) {
@@ -118,23 +136,33 @@ export default function App() {
         <h1>خطة: وكيل تخطيط واستكشاف بموافقتك</h1>
         {health && <p role="status" aria-live="polite" className="modelline"><strong>{modelLabel(health)}</strong></p>}
       </header>
-      <section aria-label="المحادثة" className="chatbox">
-        <div role="log" aria-live="polite" aria-relevant="additions" className="chatlog" tabIndex={0} aria-label="سجل المحادثة">
-          {log.length === 0 && <p>اسألني أي سؤال وأجيبك مباشرة، أو اطلب خطة أو بحثا وسأحوله إلى وكيل التخطيط ليجهز خطة بموافقتك.</p>}
-          {log.map((m, i) => (
-            <p key={i} className={"msg " + m.role}>
-              <strong>{m.role === "user" ? "أنت: " : "المساعد: "}</strong>{m.text}
-              {m.task && " (تم التحويل إلى وكيل التخطيط. الخطة في اللوحة أدناه.)"}
-            </p>
-          ))}
-          {busy && <p role="status">المساعد يفكر...</p>}
-        </div>
+      <section aria-labelledby="chat-h" className="chatbox">
+        <h2 id="chat-h">المحادثة</h2>
         <form onSubmit={submit} className="chat">
           <label htmlFor="req">اكتب رسالتك</label>
           <textarea id="req" ref={inputRef} rows={3} value={text} onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit(e); }} />
-          <button type="submit" disabled={busy} aria-label="أرسل الرسالة">أرسل</button>
+          <button type="submit" disabled={busy}>أرسل</button>
         </form>
+        {busy && <p role="status">المساعد يفكر...</p>}
+        {lastReply && (
+          <div className="lastreply" role="status" aria-live="polite">
+            <p ref={replyRef} tabIndex={-1} id="last-reply">رد المساعد: {lastReply.text}{lastReply.task ? " (تم التحويل إلى وكيل التخطيط، الخطة في الأسفل)" : ""}</p>
+          </div>
+        )}
+        <div className="row">
+          <button type="button" onClick={copyChat} disabled={!log.length}>انسخ المحادثة</button>
+          <button type="button" onClick={exportChat} disabled={!log.length}>تصدير المحادثة كملف نصي</button>
+          <button type="button" onClick={shareChat} disabled={!log.length}>شارك المحادثة</button>
+        </div>
+        {note && <p role="status">{note}</p>}
+        <h3>سجل المحادثة</h3>
+        {log.length === 0 && <p>لا توجد رسائل بعد. اسألني أي سؤال وأجيبك، أو اطلب خطة وسأحولها إلى وكيل التخطيط.</p>}
+        <ol className="chatlog">
+          {log.map((m, i) => (
+            <li key={i}>{m.role === "user" ? "أنت: " : "المساعد: "}{m.text}</li>
+          ))}
+        </ol>
       </section>
       {error && <p role="alert" className="err">{error}</p>}
       <div className="status">

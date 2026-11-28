@@ -155,3 +155,22 @@ def test_llm_failure_falls_back_to_template_plan(client, monkeypatch):
     assert s["plan"]["steps"][0]["tool"] == "web_search"
     assert "احتياطية" in s["plan"]["title"]
     assert any(a["type"] == "llm_fallback" for a in s["audit"])
+
+
+def test_chat_routes_question_directly_and_task_to_agent(client, monkeypatch):
+    from app import llm
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setattr(llm, "chat", lambda m, tools=None, json_mode=False: {
+        "content": '{"intent":"chat","reply":"عاصمة السعودية الرياض"}', "tool_calls": []})
+    r = client.post("/api/chat", json={"message": "ما عاصمة السعودية؟"}).json()
+    assert r["intent"] == "chat" and "الرياض" in r["reply"] and "session_id" not in r
+    monkeypatch.setattr(llm, "chat", lambda m, tools=None, json_mode=False: {
+        "content": '{"intent":"task","reply":"سأحولك للوكيل"}', "tool_calls": []})
+    r = client.post("/api/chat", json={"message": "خطط لي رحلة"}).json()
+    assert r["intent"] == "task" and r["session_id"]
+    assert client.get(f"/api/sessions/{r['session_id']}").status_code == 200
+
+
+def test_chat_falls_back_without_llm(client):
+    r = client.post("/api/chat", json={"message": "خطط لي رحلة إلى أبها"}).json()
+    assert r["fallback"] is True and r["intent"] == "task" and r["session_id"]

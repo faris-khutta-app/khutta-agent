@@ -6,6 +6,13 @@ import MapPanel from "./components/MapPanel.jsx";
 import ApprovalBar from "./components/ApprovalBar.jsx";
 import AuditPanel from "./components/AuditPanel.jsx";
 
+function modelLabel(h) {
+  if (h.provider === "mock") return "النموذج: وضع تجريبي بدون نموذج لغوي حقيقي";
+  const name = String(h.model || "").split("/").pop();
+  const via = h.provider === "ollama" ? "عبر Ollama" : (String(h.endpoint || "").includes("groq") ? "عبر Groq" : h.endpoint ? `عبر ${h.endpoint}` : "");
+  return `النموذج: ${name} ${via}`;
+}
+
 const STATUS_AR = {
   planning: "جاري توليد الخطة", plan_ready: "الخطة جاهزة", exploring: "جاري الاستكشاف", paused: "موقوفة",
   awaiting_approval: "بانتظار موافقتك", executing: "جاري التنفيذ", done: "اكتملت", rejected: "مرفوضة", failed: "فشلت",
@@ -96,7 +103,7 @@ export default function App() {
     <main id="main">
       <header>
         <h1>خطة: وكيل تخطيط واستكشاف بموافقتك</h1>
-        {health && <p>النموذج: {health.provider}{health.provider === "mock" ? " (وضع تجريبي بدون نموذج لغوي)" : ` / ${health.model}`}</p>}
+        {health && <p role="status" aria-live="polite" className="modelline"><strong>{modelLabel(health)}</strong></p>}
       </header>
       <form onSubmit={submit} className="chat">
         <label htmlFor="req">اكتب طلبك</label>
@@ -116,7 +123,7 @@ export default function App() {
       {session && <ApprovalBar session={session} busy={busy} onApprove={act(api.approve)} onReject={act(api.rejectApproval)} />}
       {session ? (
         <div className="layout">
-          <div className="side"><PlanPanel session={session} busy={busy || working}
+          <div className="side"><PlanPanel modelText={health ? modelLabel(health) : ""} session={session} busy={busy || working}
             onEdit={(steps) => act(() => api.editPlan(session.id, steps))()}
             onRegenerate={(f) => act(() => api.regenerate(session.id, f))()}
             onReject={act(() => api.rejectPlan(session.id))}

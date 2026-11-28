@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
-from . import agent, db
+from . import agent, db, router
 from .config import settings
 from .security import PolicyError, resolve_allowed_path
 from .tools import registry
@@ -95,6 +95,21 @@ def list_tools():
 @app.get("/api/sessions", dependencies=[Depends(auth)])
 def sessions():
     return db.list_sessions()
+
+
+class ChatMsg(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    history: list[dict] = []
+
+
+@app.post("/api/chat", dependencies=[Depends(auth)])
+def chat(body: ChatMsg):
+    """The model answers first. Questions get a direct reply; tasks are handed to the planning agent."""
+    r = router.route(body.message, body.history)
+    if r["intent"] == "task":
+        s = _guard(agent.create, body.message)
+        r["session_id"] = s["id"]
+    return r
 
 
 @app.post("/api/sessions", status_code=201, dependencies=[Depends(auth)])

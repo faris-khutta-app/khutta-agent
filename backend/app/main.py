@@ -12,7 +12,9 @@ from .config import settings
 from .security import PolicyError, resolve_allowed_path
 from .tools import registry
 
-app = FastAPI(title="Khutta Agent API", version="1.0.0")
+_docs = not os.getenv("DISABLE_DOCS")
+app = FastAPI(title="Khutta Agent API", version="1.0.0",
+              docs_url="/docs" if _docs else None, redoc_url=None, openapi_url="/openapi.json" if _docs else None)
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins, allow_methods=["*"], allow_headers=["*"])
 
 

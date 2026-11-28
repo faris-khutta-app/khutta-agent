@@ -26,3 +26,8 @@ ul.notes { list-style: none; padding: 0; } ul.notes li { border-bottom: 1px soli
 ul[role="list"], ol { margin-block: 8px; }
 button { min-height: 44px; min-width: 44px; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+.chatlog { max-height: 40vh; overflow-y: auto; border: 1px solid #888; border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; }
+.msg.user { background: rgba(120,120,120,.12); padding: 6px 8px; border-radius: 6px; }
+.msg.assistant { padding: 6px 8px; }
+.modelline { margin: 4px 0 12px; }

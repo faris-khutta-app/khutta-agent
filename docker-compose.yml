@@ -1,0 +1,35 @@
+services:
+  backend:
+    build: ./backend
+    env_file: .env
+    environment:
+      DATABASE_PATH: /app/data/khutta.db
+      WORKSPACE_DIR: /app/workspace
+    volumes:
+      - khutta-data:/app/data
+      - khutta-workspace:/app/workspace
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    expose:
+      - "8000"
+
+  frontend:
+    build: ./frontend
+    depends_on:
+      - backend
+    ports:
+      - "8080:80"
+
+  # نموذج محلي اختياري: docker compose --profile ollama up --build
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ollama"]
+    volumes:
+      - ollama-models:/root/.ollama
+    expose:
+      - "11434"
+
+volumes:
+  khutta-data:
+  khutta-workspace:
+  ollama-models:

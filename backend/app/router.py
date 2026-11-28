@@ -35,9 +35,10 @@ def route(message: str, history: list[dict]) -> dict:
         if intent not in ("chat", "task") or not reply:
             raise llm.LLMError("رد غير صالح")
         return {"intent": intent, "reply": reply, "fallback": False}
-    except Exception:
+    except Exception as exc:
+        why = str(exc)[:140]
         intent = heuristic(message)
-        reply = ("النموذج اللغوي غير متاح الآن. سأحولك إلى وكيل التخطيط بخطة احتياطية." if intent == "task"
-                 else "النموذج اللغوي غير متاح الآن أو في الوضع التجريبي، لذلك لا أستطيع الإجابة عن الأسئلة. "
+        reply = (f"النموذج اللغوي غير متاح الآن ({why}). سأحولك إلى وكيل التخطيط بخطة احتياطية." if intent == "task"
+                 else f"النموذج اللغوي غير متاح الآن أو في الوضع التجريبي ({why}). لا أستطيع الإجابة عن الأسئلة. "
                       "إن أردت خطة اكتب طلبك مثل: خطط لي رحلة.")
         return {"intent": intent, "reply": reply, "fallback": True}

@@ -51,6 +51,8 @@ def _openai(messages, tools, json_mode):
     try:
         r = httpx.post(f"{settings.openai_base_url}/chat/completions", json=body, headers=headers, timeout=300)
         r.raise_for_status()
+    except httpx.HTTPStatusError as e:
+        raise LLMError(f"رفض مزود النموذج الطلب (رمز {e.response.status_code}): {e.response.text[:160]}")
     except httpx.HTTPError as e:
         raise LLMError(f"تعذر الاتصال بواجهة النموذج: {e}")
     msg = r.json()["choices"][0]["message"]
@@ -62,7 +64,14 @@ def _openai(messages, tools, json_mode):
         except ValueError:
             args = {}
         calls.append({"name": c["function"]["name"], "arguments": args})
-    return {"content": msg.get("content") or "", "tool_calls": calls}
+    return {"content": strip_reasoning(msg.get("content") or ""), "tool_calls": calls}
+
+
+def strip_reasoning(text: str) -> str:
+    """Remove <think>...</think> blocks some reasoning models (Qwen, DeepSeek) put in the content."""
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S | re.I)
+    text = re.sub(r"^.*?</think>", "", text, flags=re.S | re.I)  # opening tag missing
+    return text.strip()
 
 
 def extract_json(text: str):

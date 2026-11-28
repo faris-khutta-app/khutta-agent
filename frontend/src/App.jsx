@@ -30,6 +30,7 @@ export default function App() {
   const [log, setLog] = useState([]);
   const [lastReply, setLastReply] = useState(null);
   const [note, setNote] = useState("");
+  const [chatSay, setChatSay] = useState("");
   const replyRef = useRef(null);
   const inputRef = useRef(null);
   const timer = useRef(null);
@@ -94,18 +95,36 @@ export default function App() {
   };
 
   const submit = async (e) => {
-    e.preventDefault();
-    const msg = text.trim();
-    if (!msg || busy) return;
-    const history = log.map((m) => ({ role: m.role, content: m.text }));
-    setLog((l) => [...l, { role: "user", text: msg }]); setText(""); setBusy(true); setError("");
+    if (e && e.preventDefault) e.preventDefault();
+    // read the real field value: dictation / VoiceOver typing may not trigger React onChange
+    const msg = ((inputRef.current && inputRef.current.value) || text || "").trim();
+    if (!msg) {
+      setLastReply({ text: "الرسالة فارغة. اكتب رسالتك في المربع ثم اضغط أرسل.", error: true });
+      setChatSay("الرسالة فارغة. اكتب رسالتك في المربع ثم اضغط أرسل.");
+      inputRef.current && inputRef.current.focus();
+      return;
+    }
+    if (busy) return;
+    const history = log.filter((m) => !m.error).map((m) => ({ role: m.role, content: m.text }));
+    setLog((l) => [...l, { role: "user", text: msg }]);
+    setText(""); if (inputRef.current) inputRef.current.value = "";
+    setBusy(true); setError("");
+    setChatSay(`تم إرسال رسالتك: ${msg}. بانتظار رد المساعد.`);
+    let reply, task = false, isErr = false;
     try {
       const r = await api.chat(msg, history);
-      setLog((l) => [...l, { role: "assistant", text: r.reply }]);
-      setLastReply({ text: r.reply, task: r.intent === "task", n: Date.now() });
-      setTimeout(() => replyRef.current?.focus(), 150);
-      if (r.session_id) { await refresh(r.session_id); loadList(); }
-    } catch (err) { handle(err); } finally { setBusy(false); }
+      reply = (r && r.reply) || "لم يرجع المساعد أي نص. حاول مرة أخرى.";
+      task = r && r.intent === "task";
+      if (r && r.session_id) { try { await refresh(r.session_id); loadList(); } catch (err2) { handle(err2); } }
+    } catch (err) {
+      isErr = true; handle(err);
+      reply = "تعذر الحصول على رد: " + (err && err.message ? err.message : "خطأ غير معروف");
+    }
+    setLog((l) => [...l, { role: "assistant", text: reply, error: isErr }]);
+    setLastReply({ text: reply, task, error: isErr, n: Date.now() });
+    setChatSay("رد المساعد: " + reply);
+    setBusy(false);
+    setTimeout(() => replyRef.current && replyRef.current.focus(), 200);
   };
 
   if (!health && !error) {
@@ -131,6 +150,7 @@ export default function App() {
     <>
     <a className="skip" href="#req">انتقل إلى صندوق الطلب</a>
     <div className="sr-only" aria-live="polite" aria-atomic="true" role="status">{announce}</div>
+    <div className="sr-only" aria-live="assertive" aria-atomic="true" role="alert">{chatSay}</div>
     <main id="main">
       <header>
         <h1>خطة: وكيل تخطيط واستكشاف بموافقتك</h1>
@@ -146,7 +166,7 @@ export default function App() {
         </form>
         {busy && <p role="status">المساعد يفكر...</p>}
         {lastReply && (
-          <div className="lastreply" role="status" aria-live="polite">
+          <div className="lastreply">
             <p ref={replyRef} tabIndex={-1} id="last-reply">رد المساعد: {lastReply.text}{lastReply.task ? " (تم التحويل إلى وكيل التخطيط، الخطة في الأسفل)" : ""}</p>
           </div>
         )}

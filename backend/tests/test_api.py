@@ -174,3 +174,9 @@ def test_chat_routes_question_directly_and_task_to_agent(client, monkeypatch):
 def test_chat_falls_back_without_llm(client):
     r = client.post("/api/chat", json={"message": "خطط لي رحلة إلى أبها"}).json()
     assert r["fallback"] is True and r["intent"] == "task" and r["session_id"]
+
+
+def test_strip_reasoning_tags():
+    from app import llm
+    assert llm.strip_reasoning("<think>بفكر</think>{\"a\":1}") == '{"a":1}'
+    assert llm.strip_reasoning("تفكير</think>النتيجة") == "النتيجة"

@@ -30,7 +30,7 @@ export default function App() {
   const loadList = useCallback(() => api.sessions().then(setSessions).catch(handle), []);
   const refresh = useCallback((id) => api.get(id).then(setSession).catch(handle), []);
 
-  useEffect(() => { api.health().then((h) => { setHealth(h); if (h.password_required && !getPassword()) setNeedPw(true); else loadList(); }); }, []);
+  useEffect(() => { api.health().catch((e) => { setError("تعذر الاتصال بالخادم. قد يكون نائما، انتظر دقيقة وأعد المحاولة."); return null; }).then((h) => { if (!h) return; setHealth(h); if (h.password_required && !getPassword()) setNeedPw(true); else loadList(); }); }, []);
 
   // poll while the agent is working
   useEffect(() => {
@@ -69,6 +69,10 @@ export default function App() {
   };
 
   const submit = act(async (e) => { e.preventDefault(); if (!text.trim()) return null; const s = await api.create(text); setText(""); return s; });
+
+  if (!health && !error) {
+    return <main><p role="status">جاري التحميل...</p></main>;
+  }
 
   if (needPw) {
     return (

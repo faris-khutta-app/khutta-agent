@@ -142,3 +142,16 @@ def test_password_protection(client, monkeypatch):
 
 def test_empty_request_rejected(client):
     assert client.post("/api/sessions", json={"request": ""}).status_code == 422
+
+
+def test_llm_failure_falls_back_to_template_plan(client, monkeypatch):
+    from app import llm
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+
+    def boom(*a, **k):
+        raise llm.LLMError("429 rate limited")
+    monkeypatch.setattr(llm, "chat", boom)
+    s = make(client)
+    assert s["plan"]["steps"][0]["tool"] == "web_search"
+    assert "احتياطية" in s["plan"]["title"]
+    assert any(a["type"] == "llm_fallback" for a in s["audit"])

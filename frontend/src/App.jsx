@@ -1,0 +1,136 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { api, getPassword, setPassword } from "./api.js";
+import PlanPanel from "./components/PlanPanel.jsx";
+import NotesPanel from "./components/NotesPanel.jsx";
+import MapPanel from "./components/MapPanel.jsx";
+import ApprovalBar from "./components/ApprovalBar.jsx";
+import AuditPanel from "./components/AuditPanel.jsx";
+
+const STATUS_AR = {
+  planning: "جاري توليد الخطة", plan_ready: "الخطة جاهزة", exploring: "جاري الاستكشاف", paused: "موقوفة",
+  awaiting_approval: "بانتظار موافقتك", executing: "جاري التنفيذ", done: "اكتملت", rejected: "مرفوضة", failed: "فشلت",
+};
+
+export default function App() {
+  const [health, setHealth] = useState(null);
+  const [needPw, setNeedPw] = useState(false);
+  const [pw, setPw] = useState(getPassword());
+  const [text, setText] = useState("");
+  const [session, setSession] = useState(null);
+  const [sessions, setSessions] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const timer = useRef(null);
+  const [announce, setAnnounce] = useState("");
+  const statusRef = useRef(null);
+  const prev = useRef({ status: null, done: 0 });
+
+  const handle = (e) => { if (e.auth) setNeedPw(true); setError(e.message); };
+
+  const loadList = useCallback(() => api.sessions().then(setSessions).catch(handle), []);
+  const refresh = useCallback((id) => api.get(id).then(setSession).catch(handle), []);
+
+  useEffect(() => { api.health().then((h) => { setHealth(h); if (h.password_required && !getPassword()) setNeedPw(true); else loadList(); }); }, []);
+
+  // poll while the agent is working
+  useEffect(() => {
+    clearInterval(timer.current);
+    if (session && ["planning", "exploring", "executing"].includes(session.status)) {
+      timer.current = setInterval(() => refresh(session.id), 1500);
+    }
+    return () => clearInterval(timer.current);
+  }, [session?.id, session?.status]);
+
+  // Screen-reader announcements + focus management + document title
+  useEffect(() => {
+    if (!session) { document.title = "خطة - وكيل التخطيط والاستكشاف"; return; }
+    const st = STATUS_AR[session.status] || session.status;
+    document.title = `${st} - خطة`;
+    const steps = session.plan ? session.plan.steps : [];
+    const done = steps.filter((s) => s.status === "done").length;
+    const msgs = [];
+    if (prev.current.sid !== session.id) { prev.current = { sid: session.id, status: null, done }; }
+    if (prev.current.status !== session.status) {
+      msgs.push(`حالة الجلسة: ${st}.`);
+      if (session.status === "plan_ready") msgs.push(`الخطة جاهزة وفيها ${steps.length} خطوات.`);
+      if (session.status === "awaiting_approval") msgs.push("موافقتك مطلوبة قبل التنفيذ. الانتقال إلى طلب الموافقة.");
+      if (session.status === "done") msgs.push("اكتملت الجلسة.");
+    }
+    if (done !== prev.current.done && steps.length) msgs.push(`اكتملت ${done} من ${steps.length} خطوات.`);
+    prev.current.status = session.status; prev.current.done = done;
+    if (msgs.length) setAnnounce(msgs.join(" "));
+    if (session.status === "awaiting_approval") setTimeout(() => document.getElementById("approval-heading")?.focus(), 50);
+  }, [session?.id, session?.status, session?.plan?.steps.map((s) => s.status).join(",")]);
+
+  const act = (fn) => async (...a) => {
+    setBusy(true); setError("");
+    try { const r = await fn(...a); if (r && r.id) setSession(r); else if (session) await refresh(session.id); loadList(); }
+    catch (e) { handle(e); } finally { setBusy(false); }
+  };
+
+  const submit = act(async (e) => { e.preventDefault(); if (!text.trim()) return null; const s = await api.create(text); setText(""); return s; });
+
+  if (needPw) {
+    return (
+      <main>
+        <h1>خطة</h1>
+        <form onSubmit={(e) => { e.preventDefault(); setPassword(pw); setNeedPw(false); setError(""); loadList(); }}>
+          <label>كلمة المرور<input type="password" value={pw} onChange={(e) => setPw(e.target.value)} /></label>
+          <button type="submit">دخول</button>
+        </form>
+        {error && <p role="alert" className="err">{error}</p>}
+      </main>
+    );
+  }
+
+  const working = session && ["planning", "exploring", "executing"].includes(session.status);
+
+  return (
+    <>
+    <a className="skip" href="#req">انتقل إلى صندوق الطلب</a>
+    <div className="sr-only" aria-live="polite" aria-atomic="true" role="status">{announce}</div>
+    <main id="main">
+      <header>
+        <h1>خطة: وكيل تخطيط واستكشاف بموافقتك</h1>
+        {health && <p>النموذج: {health.provider}{health.provider === "mock" ? " (وضع تجريبي بدون نموذج لغوي)" : ` / ${health.model}`}</p>}
+      </header>
+      <form onSubmit={submit} className="chat">
+        <label htmlFor="req">اكتب طلبك</label>
+        <textarea id="req" rows={3} value={text} onChange={(e) => setText(e.target.value)} />
+        <button type="submit" disabled={busy} aria-label="أرسل الطلب إلى الوكيل">أرسل</button>
+      </form>
+      {error && <p role="alert" className="err">{error}</p>}
+      <div className="status">
+        {session && <p ref={statusRef}>حالة الجلسة: {STATUS_AR[session.status] || session.status}{session.error ? ` — ${session.error}` : ""}</p>}
+      </div>
+      {session && (
+        <div className="controls row">
+          {["exploring", "executing"].includes(session.status) && <button disabled={busy} onClick={act(() => api.pause(session.id))} aria-label="أوقف الجلسة مؤقتا">أوقف الجلسة</button>}
+          {session.status === "paused" && <button disabled={busy} onClick={act(() => api.resume(session.id))} aria-label="استأنف الجلسة الموقوفة">استأنف الجلسة</button>}
+        </div>
+      )}
+      {session && <ApprovalBar session={session} busy={busy} onApprove={act(api.approve)} onReject={act(api.rejectApproval)} />}
+      {session ? (
+        <div className="layout">
+          <div className="side"><PlanPanel session={session} busy={busy || working}
+            onEdit={(steps) => act(() => api.editPlan(session.id, steps))()}
+            onRegenerate={(f) => act(() => api.regenerate(session.id, f))()}
+            onReject={act(() => api.rejectPlan(session.id))}
+            onExplore={act(() => api.explore(session.id))} /></div>
+          <div className="main-col">
+            <NotesPanel session={session} onChange={() => refresh(session.id)} />
+            <MapPanel notes={session.notes} />
+            <AuditPanel audit={session.audit} />
+          </div>
+        </div>
+      ) : (
+        <section>
+          <h2>جلسات سابقة</h2>
+          <ul role="list">{sessions.map((s) => <li key={s.id}><button onClick={() => refresh(s.id)}>{s.request.slice(0, 60)} ({STATUS_AR[s.status] || s.status})</button></li>)}</ul>
+        </section>
+      )}
+      {session && <button onClick={() => setSession(null)}>جلسة جديدة / السجل</button>}
+    </main>
+    </>
+  );
+}

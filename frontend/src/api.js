@@ -21,10 +21,12 @@ async function call(method, path, body) {
 }
 
 export const api = {
+  models: () => call("GET", "/api/models"),
   health: () => call("GET", "/api/health"),
   sessions: () => call("GET", "/api/sessions"),
-  chat: (message, history) => call("POST", "/api/chat", { message, history }),
-  create: (request) => call("POST", "/api/sessions", { request }),
+  chat: (message, history, model) => call("POST", "/api/chat", { message, history, model }),
+  create: (request, model, autoExecute) => call("POST", "/api/sessions", { request, model, auto_execute: autoExecute }),
+  setAuto: (id, enabled) => call("POST", `/api/sessions/${id}/auto`, { enabled }),
   get: (id) => call("GET", `/api/sessions/${id}`),
   editPlan: (id, steps, title) => call("PUT", `/api/sessions/${id}/plan`, { steps, title }),
   regenerate: (id, feedback) => call("POST", `/api/sessions/${id}/plan/regenerate`, { feedback }),

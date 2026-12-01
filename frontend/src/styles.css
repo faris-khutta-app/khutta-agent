@@ -40,3 +40,12 @@ button { min-height: 44px; min-width: 44px; }
 button.auto { opacity: .85; }
 button.auto.on { outline: 3px solid #166534; font-weight: 700; }
 .autobadge { color: #166534; font-weight: 700; }
+.controlsrow { align-items: center; margin-top: 4px; }
+.chips { list-style: none; padding: 0; margin: 8px 0; }
+.chips li { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+.backdrop { position: fixed; inset: 0; background: rgba(15,23,42,.45); z-index: 40; display: flex; align-items: flex-start; justify-content: center; padding: 8vh 12px; }
+.modeldlg { background: #fff; border: 2px solid #334155; border-radius: 10px; padding: 14px; width: min(560px, 96vw); max-height: 76vh; overflow: auto; }
+.modellist { list-style: none; padding: 0; margin: 8px 0; max-height: 52vh; overflow: auto; }
+.modellist li { margin: 2px 0; }
+.modellist button { width: 100%; text-align: start; min-height: 44px; }
+.modellist button[aria-selected="true"] { outline: 3px solid #166534; font-weight: 700; }

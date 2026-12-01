@@ -107,10 +107,11 @@ def sessions():
 
 
 @app.get("/api/models", dependencies=[Depends(auth)])
-def models():
-    """Selectable models from the provider. Non-standard models never reach this list."""
+def models(refresh: int = 0):
+    """Selectable models from the provider. Non-standard models never reach this list.
+    ?refresh=1 bypasses the short cache and asks the provider right now."""
     try:
-        return {"models": llm.list_models(), "default": settings.llm_model}
+        return {"models": llm.list_models(force=bool(refresh)), "default": settings.llm_model}
     except llm.LLMError as e:
         raise HTTPException(502, str(e))
 

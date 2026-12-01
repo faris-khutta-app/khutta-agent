@@ -15,6 +15,7 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
   id TEXT PRIMARY KEY, request TEXT NOT NULL, status TEXT NOT NULL,
   phase TEXT, paused INTEGER NOT NULL DEFAULT 0, error TEXT,
+  model TEXT NOT NULL DEFAULT '', auto_execute INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS plans (
   id TEXT PRIMARY KEY, session_id TEXT NOT NULL, version INTEGER NOT NULL,
@@ -55,11 +56,21 @@ def conn():
         c = sqlite3.connect(path, timeout=30)
         c.row_factory = sqlite3.Row
         c.executescript(SCHEMA)
+        _migrate(c)
         try:
             yield c
             c.commit()
         finally:
             c.close()
+
+
+def _migrate(c):
+    """Add columns introduced after first deploy; CREATE IF NOT EXISTS will not."""
+    cols = {r[1] for r in c.execute("PRAGMA table_info(sessions)")}
+    if "model" not in cols:
+        c.execute("ALTER TABLE sessions ADD COLUMN model TEXT NOT NULL DEFAULT ''")
+    if "auto_execute" not in cols:
+        c.execute("ALTER TABLE sessions ADD COLUMN auto_execute INTEGER NOT NULL DEFAULT 0")
 
 
 def _row(r):
@@ -91,10 +102,11 @@ def run(sql, args=()):
 
 
 # ---- sessions ----
-def create_session(request: str) -> dict:
+def create_session(request: str, model: str = "", auto_execute: bool = False) -> dict:
     sid, t = new_id(), now()
-    run("INSERT INTO sessions(id,request,status,phase,created_at,updated_at) VALUES(?,?,?,?,?,?)",
-        (sid, request, "planning", "plan", t, t))
+    run("INSERT INTO sessions(id,request,status,phase,model,auto_execute,created_at,updated_at) "
+        "VALUES(?,?,?,?,?,?,?,?)",
+        (sid, request, "planning", "plan", model or "", 1 if auto_execute else 0, t, t))
     return get_session(sid)
 
 
@@ -102,6 +114,7 @@ def get_session(sid: str):
     s = one("SELECT * FROM sessions WHERE id=?", (sid,))
     if s:
         s["paused"] = bool(s["paused"])
+        s["auto_execute"] = bool(s.get("auto_execute"))
     return s
 
 

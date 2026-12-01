@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
-from . import agent, db, router
+from . import agent, db, llm, router
 from .config import settings
 from .security import PolicyError, resolve_allowed_path
 from .tools import registry
@@ -27,6 +27,8 @@ def auth(x_access_password: str | None = Header(default=None)):
 
 class NewSession(BaseModel):
     request: str = Field(min_length=1, max_length=4000)
+    model: str | None = None
+    auto_execute: bool = False
 
 
 class StepIn(BaseModel):
@@ -77,6 +79,8 @@ def _guard(fn, *a, **kw):
         raise HTTPException(409, str(e))
     except agent.PlanError as e:
         raise HTTPException(422, str(e))
+    except llm.LLMError as e:
+        raise HTTPException(502, str(e))
 
 
 @app.get("/api/health")
@@ -97,25 +101,53 @@ def sessions():
     return db.list_sessions()
 
 
+@app.get("/api/models", dependencies=[Depends(auth)])
+def models():
+    """Selectable models from the provider. Non-standard models never reach this list."""
+    try:
+        return {"models": llm.list_models(), "default": settings.llm_model}
+    except llm.LLMError as e:
+        raise HTTPException(502, str(e))
+
+
 class ChatMsg(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     history: list[dict] = []
+    model: str | None = None
 
 
 @app.post("/api/chat", dependencies=[Depends(auth)])
 def chat(body: ChatMsg):
     """The model answers first. Questions get a direct reply; tasks are handed to the planning agent."""
-    r = router.route(body.message, body.history)
+    model = None
+    if body.model:
+        try:
+            model = llm.resolve_model(body.model)
+        except llm.LLMError:
+            model = None  # chat stays usable on the default; session create validates strictly
+    r = router.route(body.message, body.history, model=model)
     if r["intent"] == "task":
-        s = _guard(agent.create, body.message)
+        s = _guard(agent.create, body.message, model)
         r["session_id"] = s["id"]
     return r
 
 
 @app.post("/api/sessions", status_code=201, dependencies=[Depends(auth)])
 def create_session(body: NewSession):
-    s = _guard(agent.create, body.request)
+    s = _guard(agent.create, body.request, body.model, body.auto_execute)
     return _full(s["id"])
+
+
+class AutoIn(BaseModel):
+    enabled: bool
+
+
+@app.post("/api/sessions/{sid}/auto", dependencies=[Depends(auth)])
+def set_auto(sid: str, body: AutoIn):
+    """Toggle auto-execute for one session. The change is audited."""
+    _session_or_404(sid)
+    _guard(agent.set_auto, sid, body.enabled)
+    return _full(sid)
 
 
 def _full(sid):

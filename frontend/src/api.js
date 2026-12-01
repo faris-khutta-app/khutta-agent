@@ -21,7 +21,7 @@ async function call(method, path, body) {
 }
 
 export const api = {
-  models: () => call("GET", "/api/models"),
+  models: (refresh) => call("GET", "/api/models" + (refresh ? "?refresh=1" : "")),
   health: () => call("GET", "/api/health"),
   sessions: () => call("GET", "/api/sessions"),
   chat: (message, history, model, attachments) => call("POST", "/api/chat", { message, history, model, attachments }),

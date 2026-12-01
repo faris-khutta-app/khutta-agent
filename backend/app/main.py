@@ -1,6 +1,11 @@
 """FastAPI backend. All routes live under /api. The frontend is a separate app."""
+import base64
 import hmac
+import io
 import os
+import tempfile
+import time
+import uuid
 
 from fastapi import Depends, FastAPI, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
@@ -114,22 +119,140 @@ class ChatMsg(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     history: list[dict] = []
     model: str | None = None
+    attachments: list[str] = []
+
+
+# ---------------------------------------------------------------- attachments
+ATTACH_DIR = os.path.join(tempfile.gettempdir(), "khutta_attach")
+MAX_FILE = 4 * 1024 * 1024  # 4MB keeps the free tier comfortable
+MAX_TEXT = 20000            # chars of extracted text passed to the model
+MAX_ATTACH = 3
+ATTACH_TTL = 3600           # seconds; orphans are swept on each upload
+TEXT_EXT = {".txt", ".md", ".csv", ".json", ".log"}
+IMAGE_EXT = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+             ".gif": "image/gif", ".webp": "image/webp"}
+DOC_EXT = {".pdf", ".docx"}
+
+
+def _attach_dir() -> str:
+    os.makedirs(ATTACH_DIR, exist_ok=True)
+    cutoff = time.time() - ATTACH_TTL
+    for f in os.listdir(ATTACH_DIR):
+        p = os.path.join(ATTACH_DIR, f)
+        try:
+            if os.path.getmtime(p) < cutoff:
+                os.remove(p)
+        except OSError:
+            pass
+    return ATTACH_DIR
+
+
+def _extract_pdf(data: bytes) -> str:
+    from pypdf import PdfReader
+    return "\n".join((p.extract_text() or "") for p in PdfReader(io.BytesIO(data)).pages)
+
+
+def _extract_docx(data: bytes) -> str:
+    import docx
+    return "\n".join(p.text for p in docx.Document(io.BytesIO(data)).paragraphs)
+
+
+@app.post("/api/attachments", status_code=201, dependencies=[Depends(auth)])
+async def upload_attachment(file: UploadFile):
+    """Store one attachment in the temp folder. Text-ish files are extracted now;
+    images are kept as bytes for a vision model. Nothing is written to the workspace."""
+    name = os.path.basename(file.filename or "ملف")
+    ext = os.path.splitext(name)[1].lower()
+    if ext not in TEXT_EXT and ext not in IMAGE_EXT and ext not in DOC_EXT:
+        raise HTTPException(415, "نوع الملف غير مدعوم. المسموح: ملفات نصية، PDF، Word (docx)، وصور.")
+    data = await file.read(MAX_FILE + 1)
+    if len(data) > MAX_FILE:
+        raise HTTPException(413, "الملف أكبر من الحد المسموح (4 ميجابايت).")
+    aid = uuid.uuid4().hex[:16]
+    if ext in IMAGE_EXT:
+        with open(os.path.join(_attach_dir(), aid + ext), "wb") as f:
+            f.write(data)
+        return {"id": aid, "filename": name, "kind": "image", "chars": 0}
+    try:
+        if ext in TEXT_EXT:
+            text = data.decode("utf-8", errors="replace")
+        elif ext == ".pdf":
+            text = _extract_pdf(data)
+        else:
+            text = _extract_docx(data)
+    except Exception:
+        raise HTTPException(422, "تعذر استخراج النص من هذا الملف. جرب ملفا آخر أو حوّله إلى نص.")
+    text = text.strip()
+    if not text:
+        raise HTTPException(422, "لم أجد نصا قابلا للقراءة في هذا الملف.")
+    truncated = len(text) > MAX_TEXT
+    if truncated:
+        text = text[:MAX_TEXT]
+    with open(os.path.join(_attach_dir(), aid + ".txt"), "w", encoding="utf-8") as f:
+        f.write(text)
+    return {"id": aid, "filename": name, "kind": "text", "chars": len(text),
+            "truncated": truncated}
+
+
+def _load_attachments(ids: list[str]) -> tuple[list[tuple[str, str]], list[dict], list[str]]:
+    """Read attachment files. Returns (texts [(name, text)], images [{media,b64}], paths)."""
+    texts, images, paths = [], [], []
+    for aid in ids[:MAX_ATTACH]:
+        aid = "".join(c for c in aid if c.isalnum())[:16]
+        if not aid:
+            continue
+        d = _attach_dir()
+        match = [f for f in os.listdir(d) if f.startswith(aid + ".")]
+        if not match:
+            continue
+        p = os.path.join(d, match[0])
+        paths.append(p)
+        ext = os.path.splitext(p)[1].lower()
+        if ext in IMAGE_EXT:
+            with open(p, "rb") as f:
+                images.append({"media": IMAGE_EXT[ext], "b64": base64.b64encode(f.read()).decode()})
+        else:
+            with open(p, "r", encoding="utf-8", errors="replace") as f:
+                texts.append((match[0], f.read()))
+    return texts, images, paths
 
 
 @app.post("/api/chat", dependencies=[Depends(auth)])
 def chat(body: ChatMsg):
     """The model answers first. Questions get a direct reply; tasks are handed to the planning agent."""
-    model = None
-    if body.model:
-        try:
-            model = llm.resolve_model(body.model)
-        except llm.LLMError:
-            model = None  # chat stays usable on the default; session create validates strictly
-    r = router.route(body.message, body.history, model=model)
-    if r["intent"] == "task":
-        s = _guard(agent.create, body.message, model)
-        r["session_id"] = s["id"]
-    return r
+    message = body.message
+    images: list[dict] = []
+    paths: list[str] = []
+    if body.attachments:
+        texts, images, paths = _load_attachments(body.attachments)
+        for name, text in texts:
+            message += f"\n\nمحتوى الملف المرفق «{name}»:\n{text}"
+    try:
+        model = None
+        if body.model:
+            try:
+                model = llm.resolve_model(body.model)
+            except llm.LLMError:
+                model = None  # chat stays usable on the default; session create validates strictly
+        note = None
+        if images:
+            try:
+                model, note = llm.pick_vision_model(model)
+            except llm.LLMError as e:
+                raise HTTPException(502, str(e))
+        r = router.route(message, body.history, model=model, images=images or None)
+        if note and not r["fallback"]:
+            r["reply"] = r["reply"] + "\n\n(" + note + ")"
+        if r["intent"] == "task":
+            s = _guard(agent.create, body.message, model)
+            r["session_id"] = s["id"]
+        return r
+    finally:
+        for p in paths:  # attachments live only until this chat finishes
+            try:
+                os.remove(p)
+            except OSError:
+                pass
 
 
 @app.post("/api/sessions", status_code=201, dependencies=[Depends(auth)])

@@ -21,13 +21,20 @@ def heuristic(message: str) -> str:
     return "chat"
 
 
-def route(message: str, history: list[dict], model: str | None = None) -> dict:
-    """Return {"intent","reply","fallback"}. Never raises; falls back to a keyword rule."""
+def route(message: str, history: list[dict], model: str | None = None, images: list[dict] | None = None) -> dict:
+    """Return {"intent","reply","fallback"}. Never raises; falls back to a keyword rule.
+    `images` are {"media": mime, "b64": base64 data} passed to a vision-capable model."""
     msgs = [{"role": "system", "content": ROUTER_SYSTEM}]
     for h in history[-8:]:
         if h.get("role") in ("user", "assistant") and isinstance(h.get("content"), str):
             msgs.append({"role": h["role"], "content": h["content"][:2000]})
-    msgs.append({"role": "user", "content": message})
+    if images:
+        parts = [{"type": "text", "text": message}]
+        for im in images:
+            parts.append({"type": "image_url", "image_url": {"url": f"data:{im['media']};base64,{im['b64']}"}})
+        msgs.append({"role": "user", "content": parts})
+    else:
+        msgs.append({"role": "user", "content": message})
     try:
         kw = {"model": model} if model else {}
         data = llm.extract_json(llm.chat(msgs, json_mode=True, **kw)["content"])

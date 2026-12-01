@@ -24,8 +24,20 @@ export const api = {
   models: () => call("GET", "/api/models"),
   health: () => call("GET", "/api/health"),
   sessions: () => call("GET", "/api/sessions"),
-  chat: (message, history, model) => call("POST", "/api/chat", { message, history, model }),
+  chat: (message, history, model, attachments) => call("POST", "/api/chat", { message, history, model, attachments }),
   create: (request, model, autoExecute) => call("POST", "/api/sessions", { request, model, auto_execute: autoExecute }),
+  attach: async (file) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    const res = await fetch(BASE + "/api/attachments", { method: "POST", headers: { "X-Access-Password": getPassword() }, body: fd });
+    if (res.status === 401) throw Object.assign(new Error("كلمة المرور مطلوبة أو غير صحيحة"), { auth: true });
+    if (!res.ok) {
+      let msg = res.statusText;
+      try { const j = await res.json(); msg = typeof j.detail === "string" ? j.detail : JSON.stringify(j.detail); } catch {}
+      throw new Error(msg);
+    }
+    return res.json();
+  },
   setAuto: (id, enabled) => call("POST", `/api/sessions/${id}/auto`, { enabled }),
   get: (id) => call("GET", `/api/sessions/${id}`),
   editPlan: (id, steps, title) => call("PUT", `/api/sessions/${id}/plan`, { steps, title }),

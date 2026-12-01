@@ -34,3 +34,9 @@ button { min-height: 44px; min-width: 44px; }
 .lastreply p { padding: 8px 10px; border: 1px solid #888; border-radius: 6px; }
 .chatlog { list-style: none; padding: 0; }
 .chatlog li { margin: 6px 0; padding: 6px 8px; }
+.modelrow { align-items: center; margin-top: 8px; }
+.modelrow label { margin: 0; }
+.modelrow select { font: inherit; padding: 6px 8px; border: 1px solid #64748b; border-radius: 6px; background: #fff; max-width: 100%; }
+button.auto { opacity: .85; }
+button.auto.on { outline: 3px solid #166534; font-weight: 700; }
+.autobadge { color: #166534; font-weight: 700; }

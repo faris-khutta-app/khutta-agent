@@ -142,8 +142,21 @@ def _blocked(m: dict) -> bool:
     return bool(re.search(r'"uncensored"\s*:\s*true', raw))
 
 
+def _vision(m: dict) -> bool:
+    """Whether a model can see images, from provider metadata with name fallbacks."""
+    spec = m.get("model_spec") or {}
+    caps = spec.get("capabilities") or {}
+    for k in ("vision", "supportsVision", "supports_vision", "multimodal"):
+        if caps.get(k) is True:
+            return True
+    mid = str(m.get("id", "")).lower()
+    name = str(spec.get("name") or "").lower()
+    hay = mid + " " + name
+    return any(w in hay for w in ("vision", "pixtral", "gemma-3", "gpt-4o", "-vl-", " vl ")) or mid.endswith("-vl")
+
+
 def list_models() -> list[dict]:
-    """Text/chat models from the provider as [{id, name}], lightly cached."""
+    """Text/chat models from the provider as [{id, name, vision}], lightly cached."""
     now = time.time()
     if _models_cache["data"] is not None and now - _models_cache["ts"] < _MODELS_TTL:
         return _models_cache["data"]
@@ -165,11 +178,30 @@ def list_models() -> list[dict]:
         if not mid:
             continue
         name = str((m.get("model_spec") or {}).get("name") or mid)
-        out.append({"id": mid, "name": name})
+        out.append({"id": mid, "name": name, "vision": _vision(m)})
     out.sort(key=lambda x: x["name"].lower())
     _models_cache["ts"] = now
     _models_cache["data"] = out
     return out
+
+
+def pick_vision_model(requested: str | None) -> tuple[str, str | None]:
+    """The model to answer an image message: the requested one when it can see, otherwise the
+    default when it can see, otherwise any vision-capable model. Returns (model_id, note)."""
+    models = list_models()
+    by_id = {m["id"]: m for m in models}
+    requested = (requested or "").strip()
+    if requested and requested in by_id:
+        if by_id[requested].get("vision"):
+            return requested, None
+    elif not requested:
+        requested = settings.llm_model
+        if requested in by_id and by_id[requested].get("vision"):
+            return requested, None
+    chosen = next((m for m in models if m.get("vision")), None)
+    if not chosen:
+        raise LLMError("لا يوجد نموذج يدعم قراءة الصور حاليا. أرفق النص فقط أو حاول لاحقا.", "unavailable")
+    return chosen["id"], f"النموذج المختار لا يقرأ الصور، فأجاب عنها نموذج {chosen['name']}."
 
 
 def resolve_model(requested: str | None) -> str:

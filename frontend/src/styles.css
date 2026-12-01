@@ -49,3 +49,5 @@ button.auto.on { outline: 3px solid #166534; font-weight: 700; }
 .modellist li { margin: 2px 0; }
 .modellist button { width: 100%; text-align: start; min-height: 44px; }
 .modellist button[aria-selected="true"] { outline: 3px solid #166534; font-weight: 700; }
+.modeldlg-actions { display: flex; gap: 8px; margin-top: 10px; }
+.modeldlg-actions button.is-disabled { opacity: 0.55; cursor: default; }

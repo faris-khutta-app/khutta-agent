@@ -326,3 +326,26 @@ def test_image_uses_vision_model(client, monkeypatch):
     content = captured["msgs"][-1]["content"]
     assert isinstance(content, list) and any(p["type"] == "image_url" for p in content)
     assert "Seer" in body["reply"]
+
+
+def test_filter_catches_metadata_not_just_names(monkeypatch):
+    """Realistic Venice entries: clean names but unrestricted by metadata/traits/org/description."""
+    import os
+    os.environ.setdefault("LLM_PROVIDER", "mock")
+    from app import llm
+    cases = [
+        {"id": "qwen-3-8-27b", "model_spec": {"name": "Qwen 3.8 27B", "uncensored": True}},
+        {"id": "venice-x-9", "model_spec": {"name": "Venice X 9", "traits": ["most_uncensored"]}},
+        {"id": "aion-labs-aion-9", "model_spec": {"name": "Aion 9"}},
+        {"id": "some-clean-name", "model_spec": {"name": "Clean Name", "description": "an uncensored variant for unfiltered dialogue"}},
+        {"id": "new-heretic-model", "model_spec": {"name": "Shiny New Model"}},
+        {"id": "dolphin-mistral-24b", "model_spec": {"name": "Dolphin Mistral"}},
+    ]
+    for c in cases:
+        assert llm._blocked(c), c["id"]
+    clean = [
+        {"id": "claude-haiku-5-5", "model_spec": {"name": "Claude Haiku 5.5", "description": "fast general model"}},
+        {"id": "deepseek-v4-1-flash", "model_spec": {"name": "DeepSeek V4.1 Flash", "uncensored": False}},
+    ]
+    for c in clean:
+        assert not llm._blocked(c), c["id"]

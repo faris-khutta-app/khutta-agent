@@ -17,7 +17,7 @@ class Settings:
 
     @property
     def llm_model(self) -> str:
-        return os.getenv("LLM_MODEL", "llama3.1")
+        return os.getenv("LLM_MODEL", "deepseek-v4-1-flash")
 
     @property
     def ollama_base_url(self) -> str:
@@ -25,11 +25,13 @@ class Settings:
 
     @property
     def openai_base_url(self) -> str:
-        return os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+        # أي واجهة متوافقة مع OpenAI؛ الافتراضي Venice
+        return os.getenv("OPENAI_BASE_URL", "https://api.venice.ai/api/v1").rstrip("/")
 
     @property
-    def openai_api_key(self) -> str:
-        return os.getenv("OPENAI_API_KEY", "")
+    def venice_api_key(self) -> str:
+        # يُقرأ من الخادم فقط، ولا يُرسل إلى الواجهة أبدا
+        return os.getenv("VENICE_API_KEY", "")
 
     @property
     def workspace_dir(self) -> str:

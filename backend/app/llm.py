@@ -198,9 +198,12 @@ def pick_vision_model(requested: str | None) -> tuple[str, str | None]:
         requested = settings.llm_model
         if requested in by_id and by_id[requested].get("vision"):
             return requested, None
-    chosen = next((m for m in models if m.get("vision")), None)
-    if not chosen:
+    visions = [m for m in models if m.get("vision")]
+    if not visions:
         raise LLMError("لا يوجد نموذج يدعم قراءة الصور حاليا. أرفق النص فقط أو حاول لاحقا.", "unavailable")
+    # prefer light vision models first: the key has a $1/month cap
+    LIGHT = ("llama", "qwen", "gemma", "mistral", "pixtral", "gemini", "gpt-4o-mini", "deepseek")
+    chosen = next((m for w in LIGHT for m in visions if w in m["id"].lower()), visions[0])
     return chosen["id"], f"النموذج المختار لا يقرأ الصور، فأجاب عنها نموذج {chosen['name']}."
 
 

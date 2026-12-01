@@ -349,3 +349,15 @@ def test_filter_catches_metadata_not_just_names(monkeypatch):
     ]
     for c in clean:
         assert not llm._blocked(c), c["id"]
+
+
+def test_models_refresh_bypasses_cache(client, monkeypatch):
+    """?refresh=1 must ask the provider again; a plain call may use the cache."""
+    import os
+    os.environ.setdefault("LLM_PROVIDER", "mock")
+    from app import llm
+    calls = {"force": []}
+    monkeypatch.setattr(llm, "list_models", lambda force=False: calls["force"].append(force) or [])
+    client.get("/api/models")
+    client.get("/api/models?refresh=1")
+    assert calls["force"] == [False, True]

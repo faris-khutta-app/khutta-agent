@@ -7,7 +7,11 @@ services:
     healthCheckPath: /api/health
     envVars:
       - key: LLM_PROVIDER
-        value: mock
+        value: openai
+      - key: LLM_MODEL
+        value: deepseek-v4-1-flash
+      - key: VENICE_API_KEY
+        sync: false   # يُدخل يدويا في لوحة Render، لا يُكتب في المستودع
       - key: ALLOWED_COMMANDS
         value: echo,pwd,date
       - key: AUTO_EXPLORE

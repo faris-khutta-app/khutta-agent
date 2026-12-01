@@ -21,7 +21,7 @@ def heuristic(message: str) -> str:
     return "chat"
 
 
-def route(message: str, history: list[dict]) -> dict:
+def route(message: str, history: list[dict], model: str | None = None) -> dict:
     """Return {"intent","reply","fallback"}. Never raises; falls back to a keyword rule."""
     msgs = [{"role": "system", "content": ROUTER_SYSTEM}]
     for h in history[-8:]:
@@ -29,7 +29,8 @@ def route(message: str, history: list[dict]) -> dict:
             msgs.append({"role": h["role"], "content": h["content"][:2000]})
     msgs.append({"role": "user", "content": message})
     try:
-        data = llm.extract_json(llm.chat(msgs, json_mode=True)["content"])
+        kw = {"model": model} if model else {}
+        data = llm.extract_json(llm.chat(msgs, json_mode=True, **kw)["content"])
         intent = data.get("intent")
         reply = str(data.get("reply") or "").strip()
         if intent not in ("chat", "task") or not reply:

@@ -122,7 +122,8 @@ def generate_plan(sid: str, feedback: str | None = None) -> dict:
         last_err = None
         for attempt in range(2):
             try:
-                data = llm.extract_json(llm.chat(msgs, json_mode=True)["content"])
+                kw = {"model": session.get("model")} if session.get("model") else {}
+                data = llm.extract_json(llm.chat(msgs, json_mode=True, **kw)["content"])
                 normalize_steps(data.get("steps"))
                 break
             except llm.LLMError as e:  # network, rate limit, bad JSON: do not hammer the provider
@@ -246,8 +247,8 @@ def _run_phase(sid: str):
                     return
             if s["phase"] == "explore":
                 if not _explore_step(sid):
-                    _finish_explore(sid)
-                    break
+                    if not _finish_explore(sid):  # True when auto-execute continued into the execute phase
+                        break
             elif s["phase"] == "execute":
                 if not _execute_step(sid):
                     _finish_execute(sid)
@@ -312,7 +313,9 @@ def _explore_step(sid) -> bool:
     return True
 
 
-def _finish_explore(sid):
+def _finish_explore(sid) -> bool:
+    """Wrap up exploration. Returns True when auto-execute approved and moved the run into the
+    execute phase (the caller continues the loop), False when it is awaiting approval or done."""
     plan = db.active_plan(sid)
     actions = []
     for s in plan["steps"]:
@@ -321,11 +324,19 @@ def _finish_explore(sid):
     if not actions:
         db.update_session(sid, status="done", phase="done")
         db.audit(sid, "session_done", note="لا توجد خطوات تنفيذية")
-        return
+        return False
     summary = build_summary(actions)
     ap = db.add_approval(sid, plan["id"], summary, actions)
+    if db.get_session(sid).get("auto_execute"):
+        # Auto-execute: the user opted in for this session; server limits (single folder,
+        # allowed commands, no real email) still apply to every action.
+        db.set_approval_status(ap["id"], "approved")
+        db.update_session(sid, status="executing", phase="execute")
+        db.audit(sid, "auto_execute_approval", approval_id=ap["id"], actions=[a["step_id"] for a in actions])
+        return True
     db.update_session(sid, status="awaiting_approval", phase="approval")
     db.audit(sid, "approval_requested", approval_id=ap["id"], actions=[a["step_id"] for a in actions])
+    return False
 
 
 def build_summary(actions: list[dict]) -> str:
@@ -373,12 +384,13 @@ def _finish_execute(sid):
 
 
 # ---------------------------------------------------------------- public actions
-def create(request: str) -> dict:
+def create(request: str, model: str | None = None, auto_execute: bool = False) -> dict:
     request = request.strip()
     if not request:
         raise StateError("الطلب فارغ")
-    s = db.create_session(request)
-    db.audit(s["id"], "session_created", request=request)
+    resolved = llm.resolve_model(model)  # raises an Arabic LLMError for an unknown model
+    s = db.create_session(request, resolved, auto_execute)
+    db.audit(s["id"], "session_created", request=request, model=resolved, auto_execute=bool(auto_execute))
     try:
         generate_plan(s["id"])
     except Exception as e:  # noqa: BLE001
@@ -456,6 +468,25 @@ def approve(aid: str):
     db.update_session(s["id"], status="executing", phase="execute")
     db.audit(s["id"], "approval_granted", approval_id=aid, actions=[a["step_id"] for a in ap["actions"]])
     start_phase(s["id"])
+
+
+def set_auto(sid: str, enabled: bool):
+    """Toggle auto-execute for one session. Enabling it while a change is waiting for approval
+    approves that pending change and continues the run; disabling never interrupts running work."""
+    s = db.get_session(sid)
+    if not s:
+        raise StateError("الجلسة غير موجودة")
+    enabled = bool(enabled)
+    if bool(s.get("auto_execute")) == enabled:
+        return
+    db.update_session(sid, auto_execute=enabled)
+    db.audit(sid, "auto_execute_enabled" if enabled else "auto_execute_disabled")
+    ap = db.pending_approval(sid)
+    if enabled and ap and s["status"] == "awaiting_approval":
+        db.set_approval_status(ap["id"], "approved")
+        db.update_session(sid, status="executing", phase="execute")
+        db.audit(sid, "auto_execute_approval", approval_id=ap["id"], actions=[a["step_id"] for a in ap["actions"]])
+        start_phase(sid)
 
 
 def reject_approval(aid: str):

@@ -267,3 +267,62 @@ def test_approval_still_required_by_default(client, tmp_path):
     assert s["auto_execute"] is False
     assert s["status"] == "awaiting_approval"
     assert not (tmp_path / "ws" / "report.md").exists()
+
+
+# ---------------------------------------------------------------- attachments
+def test_attachment_text_flow(client, monkeypatch):
+    import os
+    from app import llm
+    from app.main import ATTACH_DIR
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    captured = {}
+
+    def fake_chat(m, tools=None, json_mode=False, **kw):
+        captured["msgs"] = m
+        return {"content": '{"intent":"chat","reply":"قرأت الملف"}', "tool_calls": []}
+
+    monkeypatch.setattr(llm, "chat", fake_chat)
+    r = client.post("/api/attachments", files={"file": ("note.txt", b"hello from file", "text/plain")})
+    assert r.status_code == 201, r.text
+    a = r.json()
+    assert a["kind"] == "text" and a["chars"] > 0
+    r2 = client.post("/api/chat", json={"message": "لخص الملف", "attachments": [a["id"]]})
+    assert r2.status_code == 200, r2.text
+    sent = str(captured["msgs"][-1]["content"])
+    assert "hello from file" in sent
+    assert not [f for f in os.listdir(ATTACH_DIR) if f.startswith(a["id"])]  # temp file removed
+
+
+def test_attachment_rejects_bad_type(client):
+    r = client.post("/api/attachments", files={"file": ("evil.exe", b"MZ", "application/octet-stream")})
+    assert r.status_code == 415
+
+
+def test_image_uses_vision_model(client, monkeypatch):
+    import base64
+    from app import llm
+    monkeypatch.setenv("LLM_PROVIDER", "openai")
+    monkeypatch.setattr(llm, "list_models", lambda: [
+        {"id": "texty", "name": "Texty", "vision": False},
+        {"id": "seer", "name": "Seer", "vision": True},
+    ])
+    captured = {}
+
+    def fake_chat(m, tools=None, json_mode=False, **kw):
+        captured.update(kw)
+        captured["msgs"] = m
+        return {"content": '{"intent":"chat","reply":"أرى صورة قطة"}', "tool_calls": []}
+
+    monkeypatch.setattr(llm, "chat", fake_chat)
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+    r = client.post("/api/attachments", files={"file": ("p.png", png, "image/png")})
+    assert r.status_code == 201, r.text
+    a = r.json()
+    assert a["kind"] == "image"
+    r2 = client.post("/api/chat", json={"message": "ما في الصورة؟", "model": "texty", "attachments": [a["id"]]})
+    assert r2.status_code == 200, r2.text
+    body = r2.json()
+    assert captured["model"] == "seer"
+    content = captured["msgs"][-1]["content"]
+    assert isinstance(content, list) and any(p["type"] == "image_url" for p in content)
+    assert "Seer" in body["reply"]

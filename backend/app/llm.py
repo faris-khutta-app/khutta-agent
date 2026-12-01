@@ -125,7 +125,7 @@ def extract_json(text: str):
 
 
 # ---------------------------------------------------------------- model catalog
-_MODELS_TTL = 600  # seconds; the list barely changes, no need to hammer the provider
+_MODELS_TTL = 60  # seconds; short cache so the picker sees provider changes quickly
 _models_cache = {"ts": 0.0, "data": None}
 # name/id markers of non-standard (unrestricted) models
 _BLOCKED_WORDS = ("uncensored", "abliterated", "abliteration", "no-safety", "nosafety",
@@ -171,10 +171,10 @@ def _vision(m: dict) -> bool:
     return any(w in hay for w in ("vision", "pixtral", "gemma-3", "gpt-4o", "-vl-", " vl ")) or mid.endswith("-vl")
 
 
-def list_models() -> list[dict]:
+def list_models(force: bool = False) -> list[dict]:
     """Text/chat models from the provider as [{id, name, vision}], lightly cached."""
     now = time.time()
-    if _models_cache["data"] is not None and now - _models_cache["ts"] < _MODELS_TTL:
+    if not force and _models_cache["data"] is not None and now - _models_cache["ts"] < _MODELS_TTL:
         return _models_cache["data"]
     try:
         r = httpx.get(f"{settings.openai_base_url}/models", params={"type": "text"},

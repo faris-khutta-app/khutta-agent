@@ -38,7 +38,12 @@ export default function App() {
   const [announce, setAnnounce] = useState("");
   const [modelList, setModelList] = useState([]);
   const [model, setModel] = useState("");
+  const [modelErr, setModelErr] = useState("");
+  const [modelOpen, setModelOpen] = useState(false);
+  const [attachments, setAttachments] = useState([]);
   const [autoOn, setAutoOn] = useState(false);
+  const modelBtnRef = useRef(null);
+  const fileRef = useRef(null);
   const statusRef = useRef(null);
   const prev = useRef({ status: null, done: 0 });
 
@@ -47,7 +52,7 @@ export default function App() {
   const loadList = useCallback(() => api.sessions().then(setSessions).catch(handle), []);
   const refresh = useCallback((id) => api.get(id).then(setSession).catch(handle), []);
 
-  useEffect(() => { api.health().catch((e) => { setError("تعذر الاتصال بالخادم. قد يكون نائما، انتظر دقيقة وأعد المحاولة."); return null; }).then((h) => { if (!h) return; setHealth(h); if (h.password_required && !getPassword()) setNeedPw(true); else loadList(); }); }, []);
+  useEffect(() => { api.health().catch((e) => { setError("تعذر الاتصال بالخادم. قد يكون نائما، انتظر دقيقة وأعد المحاولة."); return null; }).then((h) => { if (!h) return; setHealth(h); if (h.password_required && !getPassword()) setNeedPw(true); else { loadList(); loadModels(); } }); }, []);
 
   // poll while the agent is working
   useEffect(() => {
@@ -58,15 +63,20 @@ export default function App() {
     return () => clearInterval(timer.current);
   }, [session?.id, session?.status]);
 
-  // selectable models from the server; if the fetch fails the picker just stays hidden
-  useEffect(() => {
+  // selectable models from the server. Runs only once the user is in (the endpoint needs the
+  // password); a failure is shown and announced instead of hiding the picker silently.
+  const loadModels = useCallback(() => {
+    setModelErr("");
     api.models().then((r) => {
       const list = (r && r.models) || [];
+      if (!list.length) { setModelErr("قائمة النماذج فارغة حاليا. سيُستخدم النموذج الافتراضي."); return; }
       setModelList(list);
       const saved = localStorage.getItem("khutta_model") || "";
       const def = (r && r.default) || "";
       setModel(list.some((m) => m.id === saved) ? saved : list.some((m) => m.id === def) ? def : (list[0] ? list[0].id : def));
-    }).catch(() => {});
+    }).catch((e) => {
+      setModelErr("تعذر تحميل قائمة النماذج: " + (e && e.message ? e.message : "خطأ غير معروف") + " سيُستخدم النموذج الافتراضي.");
+    });
   }, []);
 
   // the toggle is per-session: keep it in sync with the open session
@@ -112,10 +122,41 @@ export default function App() {
     copyChat();
   };
 
+  const modelLabelOf = (id) => { const m = modelList.find((x) => x.id === id); return m ? `${m.name} (${m.id})` : id; };
+
+  const closeModels = () => { setModelOpen(false); setTimeout(() => modelBtnRef.current && modelBtnRef.current.focus(), 50); };
+
   const pickModel = (v) => {
     setModel(v);
     localStorage.setItem("khutta_model", v);
-    setAnnounce("تم اختيار النموذج: " + v);
+    setAnnounce("تم اختيار النموذج: " + modelLabelOf(v));
+    closeModels();
+  };
+
+  const openModels = () => {
+    setModelOpen(true);
+    setTimeout(() => document.getElementById("modeldlg-first")?.focus(), 60);
+  };
+
+  const addFiles = async (files) => {
+    for (const f of files) {
+      if (attachments.length >= 3) { setAnnounce("الحد الأقصى ثلاثة مرفقات في الرسالة الواحدة."); break; }
+      try {
+        const a = await api.attach(f);
+        setAttachments((list) => [...list, a]);
+        setAnnounce(a.kind === "image" ? `أُرفقت الصورة ${a.filename}.` : `أُرفق الملف ${a.filename} واستُخرج نصه (${a.chars} حرفا)${a.truncated ? " واقتُطع لأنه طويل" : ""}.`);
+      } catch (err) {
+        handle(err);
+        setAnnounce("تعذر إرفاق الملف: " + (err && err.message ? err.message : "خطأ غير معروف"));
+      }
+    }
+    if (fileRef.current) fileRef.current.value = "";
+  };
+
+  const removeAttachment = (id) => {
+    const a = attachments.find((x) => x.id === id);
+    setAttachments((list) => list.filter((x) => x.id !== id));
+    if (a) setAnnounce("أُزيل المرفق " + a.filename);
   };
 
   const toggleAuto = async () => {
@@ -148,7 +189,7 @@ export default function App() {
     setChatSay(`تم إرسال رسالتك: ${msg}. بانتظار رد المساعد.`);
     let reply, task = false, isErr = false;
     try {
-      const r = await api.chat(msg, history, model || undefined);
+      const r = await api.chat(msg, history, model || undefined, attachments.map((a) => a.id));
       reply = (r && r.reply) || "لم يرجع المساعد أي نص. حاول مرة أخرى.";
       task = r && r.intent === "task";
       if (r && r.session_id) { try { if (autoOn) await api.setAuto(r.session_id, true); await refresh(r.session_id); loadList(); } catch (err2) { handle(err2); } }
@@ -157,6 +198,7 @@ export default function App() {
       reply = "تعذر الحصول على رد: " + (err && err.message ? err.message : "خطأ غير معروف");
     }
     setLog((l) => [...l, { role: "assistant", text: reply, error: isErr }]);
+    setAttachments([]);
     setLastReply({ text: reply, task, error: isErr, n: Date.now() });
     setChatSay("رد المساعد: " + reply);
     setBusy(false);
@@ -171,7 +213,7 @@ export default function App() {
     return (
       <main>
         <h1>خطة</h1>
-        <form onSubmit={(e) => { e.preventDefault(); setPassword(pw); setNeedPw(false); setError(""); loadList(); }}>
+        <form onSubmit={(e) => { e.preventDefault(); setPassword(pw); setNeedPw(false); setError(""); loadList(); loadModels(); }}>
           <label>كلمة المرور<input type="password" value={pw} onChange={(e) => setPw(e.target.value)} /></label>
           <button type="submit">دخول</button>
         </form>
@@ -199,18 +241,32 @@ export default function App() {
           <textarea id="req" ref={inputRef} rows={3} value={text} onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit(e); }} />
           <button type="submit" disabled={busy}>أرسل</button>
-          <button type="button" className={autoOn ? "auto on" : "auto"} aria-pressed={autoOn}
-            aria-label={autoOn ? "تنفيذ تلقائي: مفعّل" : "تنفيذ تلقائي: متوقف"} onClick={toggleAuto} disabled={busy}>
-            تنفيذ تلقائي
-          </button>
-        </form>
-        {modelList.length > 0 && (
-          <div className="row modelrow">
-            <label htmlFor="modelsel">النموذج</label>
-            <select id="modelsel" value={model} onChange={(e) => pickModel(e.target.value)}>
-              {modelList.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.id})</option>)}
-            </select>
+          <div className="row controlsrow" role="group" aria-label="خيارات الرسالة">
+            <button type="button" aria-label="أرفق ملفا أو صورة" onClick={() => fileRef.current && fileRef.current.click()} disabled={busy}>
+              إرفاق ملف أو صورة
+            </button>
+            <input type="file" ref={fileRef} multiple accept=".txt,.md,.csv,.json,.log,.pdf,.docx,image/*"
+              style={{ display: "none" }} onChange={(e) => addFiles(Array.from(e.target.files || []))} aria-hidden="true" tabIndex={-1} />
+            <button type="button" ref={modelBtnRef} aria-haspopup="dialog" aria-expanded={modelOpen}
+              aria-label={model ? `النموذج: ${modelLabelOf(model)}. اضغط لتغيير النموذج` : "اختيار النموذج"}
+              onClick={openModels} disabled={busy || modelList.length === 0}>
+              النموذج{model ? `: ${modelLabelOf(model)}` : ""}
+            </button>
+            <button type="button" className={autoOn ? "auto on" : "auto"} aria-pressed={autoOn}
+              aria-label={autoOn ? "تنفيذ تلقائي: مفعّل" : "تنفيذ تلقائي: متوقف"} onClick={toggleAuto} disabled={busy}>
+              تنفيذ تلقائي
+            </button>
           </div>
+        </form>
+        {modelErr && <p role="alert" className="err">{modelErr} <button type="button" onClick={loadModels}>إعادة المحاولة</button></p>}
+        {attachments.length > 0 && (
+          <ul className="chips" aria-label="المرفقات الحالية">
+            {attachments.map((a) => (
+              <li key={a.id}>{a.kind === "image" ? "صورة" : "ملف"}: {a.filename}{a.kind === "text" ? ` (${a.chars} حرفا)` : ""}
+                <button type="button" aria-label={`أزل المرفق ${a.filename}`} onClick={() => removeAttachment(a.id)}>إزالة</button>
+              </li>
+            ))}
+          </ul>
         )}
         {busy && <p role="status">المساعد يفكر...</p>}
         {lastReply && (
@@ -264,6 +320,26 @@ export default function App() {
         </section>
       )}
       {session && <button onClick={() => setSession(null)}>جلسة جديدة / السجل</button>}
+      {modelOpen && (
+        <div className="backdrop" onClick={closeModels}>
+          <div role="dialog" aria-modal="true" aria-label="اختيار النموذج" className="modeldlg"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => { if (e.key === "Escape") closeModels(); }}>
+            <h2 id="modeldlg-h">اختر النموذج</h2>
+            <ul role="listbox" aria-label="النماذج المتاحة" className="modellist">
+              {modelList.map((m, i) => (
+                <li key={m.id}>
+                  <button type="button" id={i === 0 ? "modeldlg-first" : undefined} role="option"
+                    aria-selected={m.id === model} onClick={() => pickModel(m.id)}>
+                    {m.name} ({m.id}){m.vision ? " — يقرأ الصور" : ""}{m.id === model ? " — المختار حاليا" : ""}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <button type="button" onClick={closeModels}>إغلاق</button>
+          </div>
+        </div>
+      )}
     </main>
     </>
   );

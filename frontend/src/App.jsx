@@ -9,7 +9,8 @@ import AuditPanel from "./components/AuditPanel.jsx";
 function modelLabel(h) {
   if (h.provider === "mock") return "النموذج: وضع تجريبي بدون نموذج لغوي حقيقي";
   const name = String(h.model || "").split("/").pop();
-  const via = h.provider === "ollama" ? "عبر Ollama" : (String(h.endpoint || "").includes("groq") ? "عبر Groq" : h.endpoint ? `عبر ${h.endpoint}` : "");
+  const ep = String(h.endpoint || "");
+  const via = h.provider === "ollama" ? "عبر Ollama" : ep.includes("venice") ? "عبر Venice" : ep.includes("groq") ? "عبر Groq" : ep ? `عبر ${ep}` : "";
   return `النموذج: ${name} ${via}`;
 }
 
@@ -35,6 +36,9 @@ export default function App() {
   const inputRef = useRef(null);
   const timer = useRef(null);
   const [announce, setAnnounce] = useState("");
+  const [modelList, setModelList] = useState([]);
+  const [model, setModel] = useState("");
+  const [autoOn, setAutoOn] = useState(false);
   const statusRef = useRef(null);
   const prev = useRef({ status: null, done: 0 });
 
@@ -53,6 +57,20 @@ export default function App() {
     }
     return () => clearInterval(timer.current);
   }, [session?.id, session?.status]);
+
+  // selectable models from the server; if the fetch fails the picker just stays hidden
+  useEffect(() => {
+    api.models().then((r) => {
+      const list = (r && r.models) || [];
+      setModelList(list);
+      const saved = localStorage.getItem("khutta_model") || "";
+      const def = (r && r.default) || "";
+      setModel(list.some((m) => m.id === saved) ? saved : list.some((m) => m.id === def) ? def : (list[0] ? list[0].id : def));
+    }).catch(() => {});
+  }, []);
+
+  // the toggle is per-session: keep it in sync with the open session
+  useEffect(() => { setAutoOn(Boolean(session && session.auto_execute)); }, [session?.id, session?.auto_execute]);
 
   // Screen-reader announcements + focus management + document title
   useEffect(() => {
@@ -94,6 +112,24 @@ export default function App() {
     copyChat();
   };
 
+  const pickModel = (v) => {
+    setModel(v);
+    localStorage.setItem("khutta_model", v);
+    setAnnounce("تم اختيار النموذج: " + v);
+  };
+
+  const toggleAuto = async () => {
+    const next = !autoOn;
+    setAutoOn(next);
+    setAnnounce(next
+      ? "التنفيذ التلقائي مفعّل. الخطوات التي تغيّر شيئا ستنفذ مباشرة دون ضغطة موافقة، ضمن حدود الأمان نفسها."
+      : "التنفيذ التلقائي متوقف. أي خطوة تغيّر شيئا تحتاج موافقتك.");
+    if (session) {
+      try { const r = await api.setAuto(session.id, next); if (r && r.id) setSession(r); }
+      catch (err) { handle(err); }
+    }
+  };
+
   const submit = async (e) => {
     if (e && e.preventDefault) e.preventDefault();
     // read the real field value: dictation / VoiceOver typing may not trigger React onChange
@@ -112,10 +148,10 @@ export default function App() {
     setChatSay(`تم إرسال رسالتك: ${msg}. بانتظار رد المساعد.`);
     let reply, task = false, isErr = false;
     try {
-      const r = await api.chat(msg, history);
+      const r = await api.chat(msg, history, model || undefined);
       reply = (r && r.reply) || "لم يرجع المساعد أي نص. حاول مرة أخرى.";
       task = r && r.intent === "task";
-      if (r && r.session_id) { try { await refresh(r.session_id); loadList(); } catch (err2) { handle(err2); } }
+      if (r && r.session_id) { try { if (autoOn) await api.setAuto(r.session_id, true); await refresh(r.session_id); loadList(); } catch (err2) { handle(err2); } }
     } catch (err) {
       isErr = true; handle(err);
       reply = "تعذر الحصول على رد: " + (err && err.message ? err.message : "خطأ غير معروف");
@@ -163,7 +199,19 @@ export default function App() {
           <textarea id="req" ref={inputRef} rows={3} value={text} onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) submit(e); }} />
           <button type="submit" disabled={busy}>أرسل</button>
+          <button type="button" className={autoOn ? "auto on" : "auto"} aria-pressed={autoOn}
+            aria-label={autoOn ? "تنفيذ تلقائي: مفعّل" : "تنفيذ تلقائي: متوقف"} onClick={toggleAuto} disabled={busy}>
+            تنفيذ تلقائي
+          </button>
         </form>
+        {modelList.length > 0 && (
+          <div className="row modelrow">
+            <label htmlFor="modelsel">النموذج</label>
+            <select id="modelsel" value={model} onChange={(e) => pickModel(e.target.value)}>
+              {modelList.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.id})</option>)}
+            </select>
+          </div>
+        )}
         {busy && <p role="status">المساعد يفكر...</p>}
         {lastReply && (
           <div className="lastreply">
@@ -187,6 +235,7 @@ export default function App() {
       {error && <p role="alert" className="err">{error}</p>}
       <div className="status">
         {session && <p ref={statusRef}>حالة الجلسة: {STATUS_AR[session.status] || session.status}{session.error ? ` — ${session.error}` : ""}</p>}
+        {session && session.auto_execute && <p role="status" className="autobadge">التنفيذ التلقائي مفعّل لهذه الجلسة.</p>}
       </div>
       {session && (
         <div className="controls row">

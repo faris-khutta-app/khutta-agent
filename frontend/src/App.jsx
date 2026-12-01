@@ -40,6 +40,7 @@ export default function App() {
   const [model, setModel] = useState("");
   const [modelErr, setModelErr] = useState("");
   const [modelOpen, setModelOpen] = useState(false);
+  const [modelsBusy, setModelsBusy] = useState(false);
   const [attachments, setAttachments] = useState([]);
   const [autoOn, setAutoOn] = useState(false);
   const modelBtnRef = useRef(null);
@@ -65,18 +66,23 @@ export default function App() {
 
   // selectable models from the server. Runs only once the user is in (the endpoint needs the
   // password); a failure is shown and announced instead of hiding the picker silently.
-  const loadModels = useCallback(() => {
+  const loadModels = useCallback((opts) => {
+    const ann = Boolean(opts && opts.announce);
+    if (ann) { setModelsBusy(true); setAnnounce("جارٍ تحديث القائمة."); }
     setModelErr("");
-    api.models().then((r) => {
+    api.models(ann).then((r) => {
       const list = (r && r.models) || [];
-      if (!list.length) { setModelErr("قائمة النماذج فارغة حاليا. سيُستخدم النموذج الافتراضي."); return; }
+      if (!list.length) { setModelErr("قائمة النماذج فارغة حاليا. سيُستخدم النموذج الافتراضي."); if (ann) setAnnounce("تعذر تحديث القائمة: القائمة فارغة حاليا."); return; }
       setModelList(list);
       const saved = localStorage.getItem("khutta_model") || "";
       const def = (r && r.default) || "";
       setModel(list.some((m) => m.id === saved) ? saved : list.some((m) => m.id === def) ? def : (list[0] ? list[0].id : def));
+      if (ann) setAnnounce("تم تحديث القائمة، عدد النماذج " + list.length + ".");
     }).catch((e) => {
-      setModelErr("تعذر تحميل قائمة النماذج: " + (e && e.message ? e.message : "خطأ غير معروف") + " سيُستخدم النموذج الافتراضي.");
-    });
+      const msg = "تعذر تحميل قائمة النماذج: " + (e && e.message ? e.message : "خطأ غير معروف");
+      setModelErr(msg + " سيُستخدم النموذج الافتراضي.");
+      if (ann) setAnnounce(msg + ".");
+    }).finally(() => { if (ann) setModelsBusy(false); });
   }, []);
 
   // the toggle is per-session: keep it in sync with the open session
@@ -134,6 +140,7 @@ export default function App() {
   };
 
   const openModels = () => {
+    loadModels();
     setModelOpen(true);
     setTimeout(() => document.getElementById("modeldlg-first")?.focus(), 60);
   };
@@ -336,7 +343,12 @@ export default function App() {
                 </li>
               ))}
             </ul>
-            <button type="button" onClick={closeModels}>إغلاق</button>
+            <div className="modeldlg-actions">
+              <button type="button" aria-label="تحديث قائمة النماذج" aria-disabled={modelsBusy}
+                className={modelsBusy ? "is-disabled" : undefined}
+                onClick={() => { if (modelsBusy) return; loadModels({ announce: true }); }}>تحديث</button>
+              <button type="button" onClick={closeModels}>إغلاق</button>
+            </div>
           </div>
         </div>
       )}

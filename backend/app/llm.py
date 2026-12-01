@@ -127,16 +127,32 @@ def extract_json(text: str):
 # ---------------------------------------------------------------- model catalog
 _MODELS_TTL = 600  # seconds; the list barely changes, no need to hammer the provider
 _models_cache = {"ts": 0.0, "data": None}
-_BLOCKED_WORDS = ("uncensored", "abliterated", "no-safety", "nosafety")
+# name/id markers of non-standard (unrestricted) models
+_BLOCKED_WORDS = ("uncensored", "abliterated", "abliteration", "no-safety", "nosafety",
+                  "heretic", "unfiltered", "unrestricted", "nsfw", "dolphin")
+# providers/orgs whose catalog line is unrestricted fine-tunes or roleplay systems
+_BLOCKED_ORGS = ("olafangensan", "aion-labs", "abliteration", "cognitivecomputations",
+                 "thedrummer", "sao10k")
+# same markers anywhere in the provider's own description text
+_BLOCKED_DESC = ("uncensored", "unfiltered", "no safety")
 
 
 def _blocked(m: dict) -> bool:
-    """Non-standard models never leave the server: filtered here and in resolve_model."""
-    mid = str(m.get("id", ""))
+    """Non-standard models never leave the server: filtered here and in resolve_model.
+    Uses the provider metadata flag, traits, org, name and description."""
     spec = m.get("model_spec") or {}
+    mid = str(m.get("id", ""))
     name = str(spec.get("name") or "")
     hay = f"{mid} {name}".lower()
     if any(w in hay for w in _BLOCKED_WORDS):
+        return True
+    if any(mid.lower().startswith(org) for org in _BLOCKED_ORGS):
+        return True
+    traits = " ".join(str(t) for t in (spec.get("traits") or [])).lower()
+    if "uncensored" in traits:
+        return True
+    desc = str(spec.get("description") or "").lower()
+    if any(w in desc for w in _BLOCKED_DESC):
         return True
     raw = json.dumps(m).lower()
     return bool(re.search(r'"uncensored"\s*:\s*true', raw))

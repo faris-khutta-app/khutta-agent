@@ -180,3 +180,90 @@ def test_strip_reasoning_tags():
     from app import llm
     assert llm.strip_reasoning("<think>بفكر</think>{\"a\":1}") == '{"a":1}'
     assert llm.strip_reasoning("تفكير</think>النتيجة") == "النتيجة"
+
+
+# ---------------------------------------------------------------- model picker
+def _fake_models(monkeypatch):
+    """Fake the provider's /models endpoint; resets the module cache."""
+    import httpx
+    from app import llm
+    llm._models_cache["ts"] = 0
+    llm._models_cache["data"] = None
+
+    class FakeResp:
+        status_code = 200
+        text = ""
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"data": [
+                {"id": "deepseek-v4-1-flash", "model_spec": {"name": "DeepSeek V4.1 Flash"}},
+                {"id": "evil-model-uncensored", "model_spec": {"name": "Evil Uncensored"}},
+                {"id": "clean-chat", "model_spec": {"name": "Clean Chat"}},
+            ]}
+
+    monkeypatch.setattr(httpx, "get", lambda *a, **k: FakeResp())
+
+
+def test_models_endpoint_filters_nonstandard(client, monkeypatch):
+    _fake_models(monkeypatch)
+    r = client.get("/api/models")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    ids = [m["id"] for m in body["models"]]
+    assert "deepseek-v4-1-flash" in ids and "clean-chat" in ids
+    assert all("uncensored" not in i for i in ids)
+    assert body["default"] == "deepseek-v4-1-flash"
+
+
+def test_session_create_rejects_nonstandard_model(client, monkeypatch):
+    _fake_models(monkeypatch)
+    r = client.post("/api/sessions", json={"request": "اختبار", "model": "evil-model-uncensored"})
+    assert r.status_code == 502
+    r2 = client.post("/api/sessions", json={"request": "اختبار", "model": "no-such-model-xyz"})
+    assert r2.status_code == 502
+
+
+def test_session_create_accepts_listed_model(client, monkeypatch):
+    _fake_models(monkeypatch)
+    r = client.post("/api/sessions", json={"request": "مطاعم في الرياض", "model": "clean-chat"})
+    assert r.status_code == 201, r.text
+    assert r.json()["model"] == "clean-chat"
+
+
+# ---------------------------------------------------------------- auto-execute
+def test_auto_execute_runs_without_approval_click(client, tmp_path):
+    r = client.post("/api/sessions", json={"request": "مطاعم في الرياض", "auto_execute": True})
+    assert r.status_code == 201, r.text
+    body = r.json()
+    assert body["auto_execute"] is True
+    assert body["status"] == "done"  # RUN_SYNC: explore and execute both ran inline
+    assert (tmp_path / "ws" / "report.md").exists()
+    types = [a["type"] for a in body["audit"]]
+    assert "auto_execute_approval" in types and "approval_requested" not in types
+
+
+def test_auto_toggle_mid_session(client, tmp_path):
+    s = make(client)
+    assert s["status"] == "awaiting_approval"
+    assert s["auto_execute"] is False
+    assert not (tmp_path / "ws" / "report.md").exists()
+    r = client.post(f"/api/sessions/{s['id']}/auto", json={"enabled": True})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["auto_execute"] is True and body["status"] == "done"
+    assert (tmp_path / "ws" / "report.md").exists()
+    types = [a["type"] for a in body["audit"]]
+    assert "auto_execute_enabled" in types and "auto_execute_approval" in types
+    r2 = client.post(f"/api/sessions/{s['id']}/auto", json={"enabled": False}).json()
+    assert r2["auto_execute"] is False
+    assert "auto_execute_disabled" in [a["type"] for a in r2["audit"]]
+
+
+def test_approval_still_required_by_default(client, tmp_path):
+    s = make(client)
+    assert s["auto_execute"] is False
+    assert s["status"] == "awaiting_approval"
+    assert not (tmp_path / "ws" / "report.md").exists()
